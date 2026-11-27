@@ -13,6 +13,9 @@ struct ap_sched {
 	uint32_t cached_w, cached_h;
 	bool detected_once;
 	uint64_t last_detect_ns;
+	uint32_t stage_n;   /* frames staged for the detector so far */
+	bool rb_pending;    /* a staged frame waits to be read back */
+	uint32_t rb_slot, rb_id;
 };
 
 void sched_init(struct ap_sched *s);
@@ -22,8 +25,12 @@ void sched_mark_cached(struct ap_sched *s, uint64_t frame_time, uint32_t w, uint
 void sched_invalidate(struct ap_sched *s);
 /* async: detect only when the camera delivered a new frame; otherwise rate-limited. Records the detection. */
 bool sched_should_detect(struct ap_sched *s, bool async, bool new_frame, uint64_t now_ns);
-/* n = number of detections so far. Write slot n%3; read the slot written one detection ago (>= 16 ms old). */
-void sched_ring_slots(uint32_t n, uint32_t *write_slot, uint32_t *read_slot, bool *read_valid);
+/* Detector readback. A frame is staged (GPU copy) during one render and read back at the next render,
+ * >= 1 video frame later, so mapping never waits for the GPU and the cut-out lags only one camera frame. */
+uint32_t sched_stage_slot(const struct ap_sched *s);        /* staging slot for the next frame */
+void sched_staged(struct ap_sched *s, uint32_t id);          /* that slot now holds frame `id` */
+bool sched_take_readback(struct ap_sched *s, uint32_t *slot, uint32_t *id); /* once per staged frame */
+void sched_drop_readback(struct ap_sched *s);                /* staging surfaces recreated / engine swapped */
 /* Halving chain: level 0 = full size, each next level half (min 1). */
 void sched_level_sizes(uint32_t w, uint32_t h, uint32_t *lw, uint32_t *lh, int n_levels);
 /* Smallest level that is at least want_w x want_h; level 0 if none is. */

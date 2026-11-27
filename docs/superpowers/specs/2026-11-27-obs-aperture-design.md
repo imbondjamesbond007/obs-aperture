@@ -95,6 +95,8 @@ Graphics work in OBS's graphics thread (libobs `gs_*`, one `.effect` file). Dete
 1. Capture: `obs_source_process_filter_begin/end` into a full-res texrender.
 2. Detector input: GPU downscale into the engine's input size (Fast 256×144; HQ 640×360 with `downsample_ratio` 0.5).
 3. Readback: ring of 3 `gs_stagesurf`; map the one written 2 frames ago; copy into the worker's input slot.
+   Revision: map the frame staged during the previous render (>= 1 video frame old, so no GPU stall) instead of
+   waiting for the next camera frame. The cut-out is then one camera frame behind instead of 1-2, without delaying video.
    Latest frame wins; never a queue.
 4. Worker thread: preprocess → ORT `Run` → postprocess to 8-bit mask → publish to a mailbox (mutex + sequence number).
 5. Upload: graphics thread **try-locks** the mailbox; if newer, `gs_texture_set_image` into a dynamic mask texture.

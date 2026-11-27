@@ -31,19 +31,24 @@ static void test_detect_sync_rate(void)
 	CHECK(sched_should_detect(&s, false, false, 1034000000ull));  /* +34 ms */
 }
 
-static void test_ring(void)
+static void test_readback_next_render(void)
 {
-	/* read the slot written one detection ago: >= 16 ms old, so mapping it never stalls the GPU */
-	uint32_t w, r;
-	bool valid;
-	sched_ring_slots(0, &w, &r, &valid);
-	CHECK(w == 0 && !valid);
-	sched_ring_slots(1, &w, &r, &valid);
-	CHECK(w == 1 && valid && r == 0);
-	sched_ring_slots(2, &w, &r, &valid);
-	CHECK(w == 2 && valid && r == 1);
-	sched_ring_slots(3, &w, &r, &valid);
-	CHECK(w == 0 && valid && r == 2);
+	/* A frame staged for the detector is read back at the very next render (>= 1 video frame later,
+	 * so the GPU copy is done and mapping does not stall), not at the next camera frame: that kept
+	 * the cut-out 1-2 camera frames behind a moving head. */
+	struct ap_sched s;
+	sched_init(&s);
+	uint32_t slot = 99, id = 99;
+	CHECK(!sched_take_readback(&s, &slot, &id)); /* nothing staged yet */
+	CHECK(sched_stage_slot(&s) == 0);
+	sched_staged(&s, 7);                         /* render N: detection 7 copied into slot 0 */
+	CHECK(sched_take_readback(&s, &slot, &id));  /* render N+1: read it, no new camera frame needed */
+	CHECK(slot == 0 && id == 7);
+	CHECK(!sched_take_readback(&s, &slot, &id)); /* each staged frame is read once */
+	CHECK(sched_stage_slot(&s) == 1);            /* the next frame goes to another slot */
+	sched_staged(&s, 8);
+	sched_drop_readback(&s);                     /* e.g. the staging surfaces were recreated */
+	CHECK(!sched_take_readback(&s, &slot, &id));
 }
 
 static void test_pick_level(void)
@@ -71,7 +76,7 @@ int main(void)
 	RUN(test_cache_same_frame);
 	RUN(test_detect_async);
 	RUN(test_detect_sync_rate);
-	RUN(test_ring);
+	RUN(test_readback_next_render);
 	RUN(test_pick_level);
 	RUN(test_level_sizes);
 	TEST_MAIN_END("test_schedule");

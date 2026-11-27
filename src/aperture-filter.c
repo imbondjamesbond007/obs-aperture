@@ -97,6 +97,7 @@ static void reset_mask_state(struct ap_filter *f)
 	f->have_depth = false;
 	f->detect_n = 0;
 	sched_invalidate(&f->sched);
+	sched_drop_readback(&f->sched); /* a staged frame was sized for the previous engine */
 }
 
 /* graphics thread */
@@ -185,6 +186,7 @@ static void detect(struct ap_filter *f, gs_texture_t **lvl, const uint32_t *lw, 
 		return;
 
 	if (f->stage_w != dw || f->stage_h != dh) {
+		sched_drop_readback(&f->sched); /* the pending frame's surface is about to go */
 		for (int i = 0; i < AP_STAGE_RING; i++) {
 			gs_stagesurface_destroy(f->stage[i]);
 			f->stage[i] = gs_stagesurface_create(dw, dh, GS_RGBA);
@@ -193,21 +195,27 @@ static void detect(struct ap_filter *f, gs_texture_t **lvl, const uint32_t *lw, 
 		f->stage_h = dh;
 		f->detect_n = 0;
 	}
-	uint32_t ws, rs;
-	bool rv;
-	sched_ring_slots(f->detect_n, &ws, &rs, &rv);
+	const uint32_t ws = sched_stage_slot(&f->sched);
 	if (!f->stage[ws])
 		return;
 	gs_stage_texture(f->stage[ws], det);
-	if (rv && f->stage[rs]) {
-		uint8_t *data = NULL;
-		uint32_t linesize = 0;
-		if (gs_stagesurface_map(f->stage[rs], &data, &linesize)) {
-			wk_submit(f->worker, data, dw, dh, linesize, f->detect_n);
-			gs_stagesurface_unmap(f->stage[rs]);
-		}
-	}
+	sched_staged(&f->sched, f->detect_n); /* read back at the next render (submit_staged) */
 	f->detect_n++;
+}
+
+/* Hand the frame staged during the previous render to the detector. A video frame later the GPU copy
+ * is done, so mapping does not stall, and the cut-out is only one camera frame behind. */
+static void submit_staged(struct ap_filter *f)
+{
+	uint32_t slot, id;
+	if (!sched_take_readback(&f->sched, &slot, &id) || !f->stage[slot])
+		return;
+	uint8_t *data = NULL;
+	uint32_t linesize = 0;
+	if (gs_stagesurface_map(f->stage[slot], &data, &linesize)) {
+		wk_submit(f->worker, data, f->stage_w, f->stage_h, linesize, id);
+		gs_stagesurface_unmap(f->stage[slot]);
+	}
 }
 
 static void upload_and_refine(struct ap_filter *f, uint32_t mw, uint32_t mh)
@@ -534,6 +542,7 @@ static void ap_render(void *data, gs_effect_t *unused)
 
 	const bool async = (obs_source_get_output_flags(parent) & OBS_SOURCE_ASYNC) != 0;
 	const bool new_frame = atomic_exchange(&f->new_frame, false);
+	submit_staged(f); /* before staging a new one */
 	if (sched_should_detect(&f->sched, async, new_frame, os_gettime_ns()))
 		detect(f, lvl, lw, lh);
 

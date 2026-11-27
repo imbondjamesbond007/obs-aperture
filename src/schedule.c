@@ -39,11 +39,32 @@ bool sched_should_detect(struct ap_sched *s, bool async, bool new_frame, uint64_
 	return go;
 }
 
-void sched_ring_slots(uint32_t n, uint32_t *write_slot, uint32_t *read_slot, bool *read_valid)
+uint32_t sched_stage_slot(const struct ap_sched *s)
 {
-	*write_slot = n % AP_STAGE_RING;
-	*read_slot = (n + AP_STAGE_RING - 1) % AP_STAGE_RING;
-	*read_valid = n >= 1;
+	return s->stage_n % AP_STAGE_RING;
+}
+
+void sched_staged(struct ap_sched *s, uint32_t id)
+{
+	s->rb_slot = s->stage_n % AP_STAGE_RING;
+	s->rb_id = id;
+	s->rb_pending = true;
+	s->stage_n++;
+}
+
+bool sched_take_readback(struct ap_sched *s, uint32_t *slot, uint32_t *id)
+{
+	if (!s->rb_pending)
+		return false;
+	s->rb_pending = false;
+	*slot = s->rb_slot;
+	*id = s->rb_id;
+	return true;
+}
+
+void sched_drop_readback(struct ap_sched *s)
+{
+	s->rb_pending = false;
 }
 
 void sched_level_sizes(uint32_t w, uint32_t h, uint32_t *lw, uint32_t *lh, int n_levels)
