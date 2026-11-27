@@ -1,0 +1,2 @@
+# ONNX Runtime allocates singletons in its static initializers (dlopen -> _dl_init) and never frees them.
+leak:_dl_init

@@ -12,11 +12,13 @@
 typedef SRWLOCK plat_mutex_t;
 typedef CONDITION_VARIABLE plat_cond_t;
 typedef HANDLE plat_thread_t;
+#define PLAT_MUTEX_STATIC_INIT SRWLOCK_INIT
 #else
 #include <pthread.h>
 typedef pthread_mutex_t plat_mutex_t;
 typedef pthread_cond_t plat_cond_t;
 typedef pthread_t plat_thread_t;
+#define PLAT_MUTEX_STATIC_INIT PTHREAD_MUTEX_INITIALIZER
 #endif
 
 typedef void *(*plat_thread_fn)(void *arg);

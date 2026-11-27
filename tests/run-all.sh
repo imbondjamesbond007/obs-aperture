@@ -3,4 +3,6 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 ./build.sh native "${1:-}" >/dev/null
-for t in build/native/test_*; do "$t" 2>&1 | tail -1; done
+python3 tests/ref_engine.py
+export LSAN_OPTIONS="suppressions=$PWD/tests/lsan.supp"
+for t in build/native/test_*; do "$t" 2>&1 | grep -E "all passed|failure|FAIL" ; done
