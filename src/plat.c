@@ -74,6 +74,10 @@ void plat_thread_join(plat_thread_t t)
 	WaitForSingleObject(t, INFINITE);
 	CloseHandle(t);
 }
+void plat_thread_detach(plat_thread_t t)
+{
+	CloseHandle(t);
+}
 
 uint64_t plat_now_ns(void)
 {
@@ -151,6 +155,10 @@ bool plat_thread_create(plat_thread_t *t, plat_thread_fn fn, void *arg)
 void plat_thread_join(plat_thread_t t)
 {
 	pthread_join(t, NULL);
+}
+void plat_thread_detach(plat_thread_t t)
+{
+	pthread_detach(t);
 }
 
 uint64_t plat_now_ns(void)

@@ -26,3 +26,9 @@ enum ap_engine_kind wk_active_kind(struct ap_worker *wk);
 void wk_status(struct ap_worker *wk, char *buf, size_t len);
 /* Stops and joins the thread, frees everything. */
 void wk_stop(struct ap_worker *wk);
+/* Signals stop and returns at once; a background thread joins and frees. */
+void wk_stop_async(struct ap_worker *wk);
+/* Number of wk_stop_async calls still finishing. */
+int wk_pending_stops(void);
+/* Waits up to timeout_ms for all async stops to finish (call before unloading the module). */
+bool wk_wait_all_stopped(uint32_t timeout_ms);

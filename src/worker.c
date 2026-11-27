@@ -204,6 +204,56 @@ void wk_status(struct ap_worker *wk, char *buf, size_t len)
 	plat_mutex_unlock(&wk->status_lock);
 }
 
+static plat_mutex_t g_reap_lock = PLAT_MUTEX_STATIC_INIT;
+static int g_reap_pending;
+
+static void *reaper_main(void *arg)
+{
+	wk_stop(arg);
+	plat_mutex_lock(&g_reap_lock);
+	g_reap_pending--;
+	plat_mutex_unlock(&g_reap_lock);
+	return NULL;
+}
+
+void wk_stop_async(struct ap_worker *wk)
+{
+	if (!wk)
+		return;
+	fs_stop(&wk->slot); /* the worker exits its loop as soon as it can */
+	plat_thread_t t;
+	plat_mutex_lock(&g_reap_lock);
+	g_reap_pending++;
+	plat_mutex_unlock(&g_reap_lock);
+	if (plat_thread_create(&t, reaper_main, wk)) {
+		plat_thread_detach(t);
+	} else {
+		plat_mutex_lock(&g_reap_lock);
+		g_reap_pending--;
+		plat_mutex_unlock(&g_reap_lock);
+		wk_stop(wk); /* could not hand off: stop inline */
+	}
+}
+
+int wk_pending_stops(void)
+{
+	plat_mutex_lock(&g_reap_lock);
+	int n = g_reap_pending;
+	plat_mutex_unlock(&g_reap_lock);
+	return n;
+}
+
+bool wk_wait_all_stopped(uint32_t timeout_ms)
+{
+	const uint64_t deadline = plat_now_ns() + (uint64_t)timeout_ms * 1000000ull;
+	while (wk_pending_stops() > 0) {
+		if (plat_now_ns() >= deadline)
+			return false;
+		plat_sleep_ms(5);
+	}
+	return true;
+}
+
 void wk_stop(struct ap_worker *wk)
 {
 	if (!wk)

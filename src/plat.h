@@ -37,6 +37,7 @@ void plat_cond_broadcast(plat_cond_t *c);
 
 bool plat_thread_create(plat_thread_t *t, plat_thread_fn fn, void *arg);
 void plat_thread_join(plat_thread_t t);
+void plat_thread_detach(plat_thread_t t);
 
 uint64_t plat_now_ns(void);
 void plat_sleep_ms(uint32_t ms);

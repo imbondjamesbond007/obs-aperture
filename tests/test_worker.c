@@ -108,6 +108,20 @@ static void test_worker_bad_model_dir(void)
 	wk_stop(wk);
 }
 
+static void test_worker_stop_async_returns_fast(void)
+{
+	struct ap_worker_cfg cfg = {AP_ENGINE_HQ, "deps", false};
+	for (int i = 0; i < 5; i++) {
+		struct ap_worker *wk = wk_start(&cfg); /* the worker is busy loading the HQ model (>= 50 ms) */
+		wk_submit(wk, g_hq_img, 640, 360, 640 * 4, 1);
+		wk_stop_async(wk);
+		/* a blocking stop would only return after the load finished, leaving nothing pending */
+		CHECK(wk_pending_stops() >= 1);
+		CHECK(wk_wait_all_stopped(10000));
+	}
+	CHECK(wk_pending_stops() == 0);
+}
+
 int main(void)
 {
 	char err[256];
@@ -121,6 +135,7 @@ int main(void)
 	RUN(test_worker_hq_failure_falls_back);
 	RUN(test_worker_destroy_during_run);
 	RUN(test_worker_bad_model_dir);
+	RUN(test_worker_stop_async_returns_fast);
 	eng_runtime_release();
 	free(g_fast_img);
 	free(g_hq_img);
