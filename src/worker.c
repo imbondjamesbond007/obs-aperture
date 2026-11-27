@@ -2,12 +2,17 @@
 #include "worker.h"
 #include "mailbox.h"
 #include "plat.h"
+#include "prepost.h"
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #define TIMING_WINDOW 30
+#define DEPTH_W 320
+#define DEPTH_H 192
+#define DEPTH_RANGE_SMOOTH 0.1f /* temporal smoothing of the depth normalisation range */
+#define FOCUS_SMOOTH 0.3f
 
 struct ap_worker {
 	struct ap_worker_cfg cfg;
@@ -16,12 +21,18 @@ struct ap_worker {
 	bool thread_ok;
 	struct ap_frame_slot slot;
 	struct ap_mask_box box;
+	struct ap_mask_box depth_box;
 
 	/* worker-thread only */
 	struct ap_engine *engine;
 	uint8_t *mask;
 	uint32_t hq_runs;
 	int fail_hq_after; /* test hook, -1 = off */
+	struct ap_engine *depth;
+	float *depth_f;
+	uint8_t *depth_u8, *depth_rgba;
+	bool depth_range_init;
+	float depth_lo, depth_hi, focus;
 
 	/* shared, under status_lock */
 	plat_mutex_t status_lock;
@@ -29,6 +40,8 @@ struct ap_worker {
 	bool have_engine;
 	char fallback_reason[512];
 	char error[512];
+	char depth_off[512]; /* why depth is off, if it was requested */
+	bool depth_on;
 	double ms[TIMING_WINDOW];
 	int ms_count, ms_next;
 };
@@ -95,11 +108,74 @@ static void record_ms(struct ap_worker *wk, double ms)
 	plat_mutex_unlock(&wk->status_lock);
 }
 
+static void depth_disable(struct ap_worker *wk, const char *why)
+{
+	eng_destroy(wk->depth);
+	wk->depth = NULL;
+	plat_mutex_lock(&wk->status_lock);
+	wk->depth_on = false;
+	snprintf(wk->depth_off, sizeof(wk->depth_off), "%s", why);
+	plat_mutex_unlock(&wk->status_lock);
+}
+
+static void start_depth(struct ap_worker *wk)
+{
+	char path[1200], err[512] = "";
+	const char *override = getenv("APERTURE_TEST_DEPTH_MODEL"); /* test hook */
+	snprintf(path, sizeof(path), "%s/models/%s", wk->data_dir,
+		 override ? override : "tcmonodepth_tcsmallnet_192x320.onnx");
+	const bool gpu = wk->cfg.use_gpu && wk_active_kind(wk) == AP_ENGINE_HQ;
+	wk->depth_f = malloc(sizeof(float) * DEPTH_W * DEPTH_H);
+	wk->depth_u8 = malloc((size_t)DEPTH_W * DEPTH_H);
+	wk->depth_rgba = malloc((size_t)DEPTH_W * DEPTH_H * 4);
+	if (!wk->depth_f || !wk->depth_u8 || !wk->depth_rgba) {
+		depth_disable(wk, "out of memory");
+		return;
+	}
+	wk->depth = eng_create(AP_ENGINE_DEPTH, path, gpu, err, sizeof(err));
+	if (!wk->depth) {
+		depth_disable(wk, err);
+		return;
+	}
+	plat_mutex_lock(&wk->status_lock);
+	wk->depth_on = true;
+	plat_mutex_unlock(&wk->status_lock);
+}
+
+/* After a successful person mask: estimate depth for the same frame and publish it with the subject's depth. */
+static void run_depth(struct ap_worker *wk, const struct ap_frame *f, uint32_t mw, uint32_t mh)
+{
+	char err[512] = "";
+	pp_resize_rgba_bilinear(f->rgba, f->w, f->h, f->stride, wk->depth_rgba, DEPTH_W, DEPTH_H);
+	if (!eng_run_depth(wk->depth, wk->depth_rgba, DEPTH_W * 4, wk->depth_f, err, sizeof(err))) {
+		depth_disable(wk, err);
+		return;
+	}
+	float lo, hi;
+	pp_minmax(wk->depth_f, DEPTH_W * DEPTH_H, &lo, &hi);
+	if (!wk->depth_range_init) {
+		wk->depth_lo = lo;
+		wk->depth_hi = hi;
+		wk->focus = -1.0f;
+		wk->depth_range_init = true;
+	} else {
+		wk->depth_lo += DEPTH_RANGE_SMOOTH * (lo - wk->depth_lo);
+		wk->depth_hi += DEPTH_RANGE_SMOOTH * (hi - wk->depth_hi);
+	}
+	pp_depth_to_u8(wk->depth_f, DEPTH_W * DEPTH_H, wk->depth_lo, wk->depth_hi, wk->depth_u8);
+	const float prev = wk->focus >= 0.0f ? wk->focus : 0.8f;
+	const float now = pp_focus_depth(wk->depth_u8, DEPTH_W, DEPTH_H, wk->mask, mw, mh, prev);
+	wk->focus = wk->focus >= 0.0f ? wk->focus + FOCUS_SMOOTH * (now - wk->focus) : now;
+	mb_publish_aux(&wk->depth_box, wk->depth_u8, DEPTH_W, DEPTH_H, wk->focus);
+}
+
 static void *worker_main(void *arg)
 {
 	struct ap_worker *wk = arg;
 	struct ap_frame f;
 	start_engine(wk, wk->cfg.kind);
+	if (wk->cfg.depth && wk->engine)
+		start_depth(wk);
 
 	while (!fs_stopped(&wk->slot)) {
 		if (!fs_take(&wk->slot, &f, 100) || !wk->engine)
@@ -119,6 +195,8 @@ static void *worker_main(void *arg)
 		}
 		if (ok) {
 			mb_publish(&wk->box, wk->mask, ew, eh);
+			if (wk->depth)
+				run_depth(wk, &f, ew, eh);
 			record_ms(wk, (double)(plat_now_ns() - t0) / 1e6);
 		} else if (kind == AP_ENGINE_HQ) {
 			set_status(wk, AP_ENGINE_FAST, false, err, NULL);
@@ -131,6 +209,8 @@ static void *worker_main(void *arg)
 	}
 	eng_destroy(wk->engine);
 	wk->engine = NULL;
+	eng_destroy(wk->depth);
+	wk->depth = NULL;
 	return NULL;
 }
 
@@ -148,6 +228,7 @@ struct ap_worker *wk_start(const struct ap_worker_cfg *cfg)
 	plat_mutex_init(&wk->status_lock);
 	fs_init(&wk->slot);
 	mb_init(&wk->box);
+	mb_init(&wk->depth_box);
 	wk->thread_ok = plat_thread_create(&wk->thread, worker_main, wk);
 	if (!wk->thread_ok)
 		set_status(wk, cfg->kind, false, NULL, "could not start the worker thread");
@@ -163,6 +244,12 @@ void wk_submit(struct ap_worker *wk, const uint8_t *rgba, uint32_t w, uint32_t h
 bool wk_fetch_mask(struct ap_worker *wk, uint64_t *seq, uint8_t *dst, uint32_t cap, uint32_t *w, uint32_t *h)
 {
 	return wk && mb_try_fetch(&wk->box, seq, dst, cap, w, h);
+}
+
+bool wk_fetch_depth(struct ap_worker *wk, uint64_t *seq, uint8_t *dst, uint32_t cap, uint32_t *w, uint32_t *h,
+		    float *focus)
+{
+	return wk && mb_try_fetch_aux(&wk->depth_box, seq, dst, cap, w, h, focus);
 }
 
 enum ap_engine_kind wk_active_kind(struct ap_worker *wk)
@@ -188,13 +275,19 @@ void wk_status(struct ap_worker *wk, char *buf, size_t len)
 		} else {
 			snprintf(timing, sizeof(timing), " \xC2\xB7 starting");
 		}
+		const char *dep = wk->depth_on ? " + depth" : "";
 		if (wk->active == AP_ENGINE_HQ)
-			snprintf(buf, len, "High Quality (%s)%s", wk->cfg.use_gpu ? "GPU" : "CPU", timing);
+			snprintf(buf, len, "High Quality (%s)%s%s", wk->cfg.use_gpu ? "GPU" : "CPU", dep, timing);
 		else if (wk->fallback_reason[0])
-			snprintf(buf, len, "High Quality unavailable (%s) \xE2\x80\x94 using Fast%s", wk->fallback_reason,
-				 timing);
+			snprintf(buf, len, "High Quality unavailable (%s) \xE2\x80\x94 using Fast%s%s", wk->fallback_reason,
+				 dep, timing);
 		else
-			snprintf(buf, len, "Fast (CPU)%s", timing);
+			snprintf(buf, len, "Fast (CPU)%s%s", dep, timing);
+		if (wk->cfg.depth && !wk->depth_on && wk->depth_off[0]) {
+			size_t used = strlen(buf);
+			if (used < len)
+				snprintf(buf + used, len - used, " (depth off: %s)", wk->depth_off);
+		}
 		if (wk->error[0]) {
 			size_t used = strlen(buf);
 			if (used < len)
@@ -262,8 +355,13 @@ void wk_stop(struct ap_worker *wk)
 	if (wk->thread_ok)
 		plat_thread_join(wk->thread);
 	eng_destroy(wk->engine);
+	eng_destroy(wk->depth);
 	free(wk->mask);
+	free(wk->depth_f);
+	free(wk->depth_u8);
+	free(wk->depth_rgba);
 	mb_free(&wk->box);
+	mb_free(&wk->depth_box);
 	fs_free(&wk->slot);
 	plat_mutex_destroy(&wk->status_lock);
 	free(wk);

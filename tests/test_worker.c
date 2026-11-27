@@ -36,7 +36,7 @@ static bool wait_mask(struct ap_worker *wk, uint64_t *seq, uint8_t *dst, uint32_
 
 static void test_worker_fast_roundtrip(void)
 {
-	struct ap_worker_cfg cfg = {AP_ENGINE_FAST, "deps", false};
+	struct ap_worker_cfg cfg = {AP_ENGINE_FAST, "deps", false, false};
 	struct ap_worker *wk = wk_start(&cfg);
 	uint8_t mask[256 * 144];
 	uint64_t seq = 0;
@@ -54,7 +54,7 @@ static void test_worker_fast_roundtrip(void)
 static void test_worker_hq_failure_falls_back(void)
 {
 	setenv("APERTURE_TEST_FAIL_HQ_AFTER", "2", 1);
-	struct ap_worker_cfg cfg = {AP_ENGINE_HQ, "deps", false};
+	struct ap_worker_cfg cfg = {AP_ENGINE_HQ, "deps", false, false};
 	struct ap_worker *wk = wk_start(&cfg);
 	static uint8_t mask[640 * 360];
 	uint64_t seq = 0;
@@ -78,7 +78,7 @@ static void test_worker_hq_failure_falls_back(void)
 
 static void test_worker_destroy_during_run(void)
 {
-	struct ap_worker_cfg cfg = {AP_ENGINE_FAST, "deps", false};
+	struct ap_worker_cfg cfg = {AP_ENGINE_FAST, "deps", false, false};
 	for (int i = 0; i < 200; i++) {
 		struct ap_worker *wk = wk_start(&cfg);
 		CHECK(wk != NULL);
@@ -91,7 +91,7 @@ static void test_worker_destroy_during_run(void)
 
 static void test_worker_bad_model_dir(void)
 {
-	struct ap_worker_cfg cfg = {AP_ENGINE_FAST, "/nonexistent", false};
+	struct ap_worker_cfg cfg = {AP_ENGINE_FAST, "/nonexistent", false, false};
 	struct ap_worker *wk = wk_start(&cfg);
 	char status[256] = "";
 	CHECK(wk != NULL);
@@ -108,9 +108,64 @@ static void test_worker_bad_model_dir(void)
 	wk_stop(wk);
 }
 
+static void test_worker_depth_published(void)
+{
+	struct ap_worker_cfg cfg = {AP_ENGINE_FAST, "deps", false, true};
+	struct ap_worker *wk = wk_start(&cfg);
+	static uint8_t depth[320 * 192];
+	uint64_t seq = 0;
+	uint32_t w = 0, h = 0;
+	float focus = -1.0f;
+	bool got = false;
+	uint64_t deadline = plat_now_ns() + 3000000000ull;
+	wk_submit(wk, g_fast_img, 256, 144, 256 * 4, 1);
+	while (!got && plat_now_ns() < deadline) {
+		got = wk_fetch_depth(wk, &seq, depth, sizeof(depth), &w, &h, &focus);
+		plat_sleep_ms(2);
+	}
+	CHECK(got);
+	CHECK(w == 320 && h == 192);
+	CHECK(focus > 0.0f && focus <= 1.0f);
+	char status[256];
+	wk_status(wk, status, sizeof(status));
+	CHECK(strstr(status, "depth") != NULL);
+	wk_stop(wk);
+}
+
+static void test_worker_depth_bad_model_keeps_mask(void)
+{
+	setenv("APERTURE_TEST_DEPTH_MODEL", "nope.onnx", 1);
+	struct ap_worker_cfg cfg = {AP_ENGINE_FAST, "deps", false, true};
+	struct ap_worker *wk = wk_start(&cfg);
+	uint8_t mask[256 * 144];
+	uint64_t seq = 0;
+	char status[256];
+	wk_submit(wk, g_fast_img, 256, 144, 256 * 4, 1);
+	CHECK(wait_mask(wk, &seq, mask, sizeof(mask), 2000));
+	wk_status(wk, status, sizeof(status));
+	CHECK(strstr(status, "depth off") != NULL);
+	wk_stop(wk);
+	unsetenv("APERTURE_TEST_DEPTH_MODEL");
+}
+
+static void test_worker_depth_disabled(void)
+{
+	struct ap_worker_cfg cfg = {AP_ENGINE_FAST, "deps", false, false};
+	struct ap_worker *wk = wk_start(&cfg);
+	uint8_t mask[256 * 144];
+	static uint8_t depth[320 * 192];
+	uint64_t seq = 0, dseq = 0;
+	uint32_t w, h;
+	float focus;
+	wk_submit(wk, g_fast_img, 256, 144, 256 * 4, 1);
+	CHECK(wait_mask(wk, &seq, mask, sizeof(mask), 2000));
+	CHECK(!wk_fetch_depth(wk, &dseq, depth, sizeof(depth), &w, &h, &focus));
+	wk_stop(wk);
+}
+
 static void test_worker_stop_async_returns_fast(void)
 {
-	struct ap_worker_cfg cfg = {AP_ENGINE_HQ, "deps", false};
+	struct ap_worker_cfg cfg = {AP_ENGINE_HQ, "deps", false, false};
 	for (int i = 0; i < 5; i++) {
 		struct ap_worker *wk = wk_start(&cfg); /* the worker is busy loading the HQ model (>= 50 ms) */
 		wk_submit(wk, g_hq_img, 640, 360, 640 * 4, 1);
@@ -135,6 +190,9 @@ int main(void)
 	RUN(test_worker_hq_failure_falls_back);
 	RUN(test_worker_destroy_during_run);
 	RUN(test_worker_bad_model_dir);
+	RUN(test_worker_depth_published);
+	RUN(test_worker_depth_bad_model_keeps_mask);
+	RUN(test_worker_depth_disabled);
 	RUN(test_worker_stop_async_returns_fast);
 	eng_runtime_release();
 	free(g_fast_img);

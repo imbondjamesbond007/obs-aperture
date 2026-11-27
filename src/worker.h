@@ -10,6 +10,7 @@ struct ap_worker_cfg {
 	enum ap_engine_kind kind;
 	const char *data_dir; /* contains models/ */
 	bool use_gpu;         /* HQ via DirectML with the fp16 model; false = fp32 model on CPU (tests) */
+	bool depth;           /* also estimate depth (same device as the person engine) */
 };
 
 struct ap_worker;
@@ -20,6 +21,9 @@ struct ap_worker *wk_start(const struct ap_worker_cfg *cfg);
 void wk_submit(struct ap_worker *wk, const uint8_t *rgba, uint32_t w, uint32_t h, uint32_t stride, uint64_t ts);
 /* Never blocks. true if a mask newer than *seq was copied. */
 bool wk_fetch_mask(struct ap_worker *wk, uint64_t *seq, uint8_t *dst, uint32_t cap, uint32_t *w, uint32_t *h);
+/* Never blocks. true if a depth map (0..255, larger = nearer) newer than *seq was copied; focus = subject depth 0..1. */
+bool wk_fetch_depth(struct ap_worker *wk, uint64_t *seq, uint8_t *dst, uint32_t cap, uint32_t *w, uint32_t *h,
+		    float *focus);
 enum ap_engine_kind wk_active_kind(struct ap_worker *wk);
 /* "Fast (CPU) · 1.6 ms", "High Quality (GPU) · 3.1 ms", "High Quality unavailable (...) — using Fast · ...",
  * or "Error: ...". */

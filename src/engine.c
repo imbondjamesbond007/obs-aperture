@@ -167,6 +167,8 @@ static const char *const k_fast_in[] = {"input_1:0"};
 static const char *const k_fast_out[] = {"segment:0"};
 static const char *const k_hq_in[] = {"src", "r1i", "r2i", "r3i", "r4i", "downsample_ratio"};
 static const char *const k_hq_out[] = {"pha", "r1o", "r2o", "r3o", "r4o"};
+static const char *const k_depth_in[] = {"input"};
+static const char *const k_depth_out[] = {"output"};
 static const float k_hq_ratio = 0.5f;
 static const uint16_t k_zero16[4];
 static const float k_zero32[4];
@@ -192,6 +194,9 @@ void eng_input_size(enum ap_engine_kind kind, uint32_t *w, uint32_t *h)
 	if (kind == AP_ENGINE_HQ) {
 		*w = 640;
 		*h = 360;
+	} else if (kind == AP_ENGINE_DEPTH) {
+		*w = 320;
+		*h = 192;
 	} else {
 		*w = 256;
 		*h = 144;
@@ -297,7 +302,7 @@ struct ap_engine *eng_create(enum ap_engine_kind kind, const char *model_path, b
 	    !ort_ok(api, api->SetInterOpNumThreads(opts, 1), "threads", err, errlen) ||
 	    !ort_ok(api, api->SetSessionGraphOptimizationLevel(opts, ORT_ENABLE_ALL), "optimization", err, errlen))
 		goto fail;
-	if (kind == AP_ENGINE_HQ && use_gpu) {
+	if (kind != AP_ENGINE_FAST && use_gpu) {
 		if (!dml_append) {
 			set_err(err, errlen, "this ONNX Runtime has no DirectML support");
 			goto fail;
@@ -322,7 +327,17 @@ struct ap_engine *eng_create(enum ap_engine_kind kind, const char *model_path, b
 		goto fail;
 
 	const size_t px = (size_t)e->w * e->h;
-	if (kind == AP_ENGINE_FAST) {
+	if (kind == AP_ENGINE_DEPTH) {
+		static const int64_t shape_depth[4] = {1, 3, 192, 320};
+		e->in_bytes = px * 3 * sizeof(float);
+		e->in_buf = malloc(e->in_bytes);
+		if (!e->in_buf ||
+		    !ort_ok(api,
+			    api->CreateTensorWithDataAsOrtValue(e->mem, e->in_buf, e->in_bytes, shape_depth, 4,
+								ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &e->in_value),
+			    "input tensor", err, errlen))
+			goto fail;
+	} else if (kind == AP_ENGINE_FAST) {
 		static const int64_t shape_fast[4] = {1, 144, 256, 3};
 		e->in_bytes = px * 3 * sizeof(float);
 		e->in_buf = malloc(e->in_bytes);
@@ -407,9 +422,29 @@ static bool run_hq(struct ap_engine *e, const uint8_t *rgba, uint32_t stride, ui
 	return ok;
 }
 
+bool eng_run_depth(struct ap_engine *e, const uint8_t *rgba, uint32_t stride, float *depth_out, char *err,
+		   size_t errlen)
+{
+	OrtValue *out = NULL;
+	void *data = NULL;
+	if (!e || !e->session || e->kind != AP_ENGINE_DEPTH) {
+		set_err(err, errlen, "depth engine not ready");
+		return false;
+	}
+	pp_rgba_to_nchw_f32_255(rgba, stride, e->w, e->h, e->in_buf);
+	const OrtValue *const in[1] = {e->in_value};
+	if (!ort_ok(e->api, e->api->Run(e->session, NULL, k_depth_in, in, 1, k_depth_out, 1, &out), "run", err, errlen))
+		return false;
+	bool ok = ort_ok(e->api, e->api->GetTensorMutableData(out, &data), "output", err, errlen);
+	if (ok)
+		memcpy(depth_out, data, sizeof(float) * e->w * e->h);
+	e->api->ReleaseValue(out);
+	return ok;
+}
+
 bool eng_run(struct ap_engine *e, const uint8_t *rgba, uint32_t stride, uint8_t *mask_out, char *err, size_t errlen)
 {
-	if (!e || !e->session) {
+	if (!e || !e->session || e->kind == AP_ENGINE_DEPTH) {
 		set_err(err, errlen, "engine not ready");
 		return false;
 	}

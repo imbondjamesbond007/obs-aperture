@@ -40,10 +40,14 @@ struct ap_mask_box {
 	size_t cap;
 	uint32_t w, h;
 	uint64_t seq;
+	float aux;
 };
 
 void mb_init(struct ap_mask_box *mb);
 void mb_free(struct ap_mask_box *mb);
 void mb_publish(struct ap_mask_box *mb, const uint8_t *mask, uint32_t w, uint32_t h);
+void mb_publish_aux(struct ap_mask_box *mb, const uint8_t *mask, uint32_t w, uint32_t h, float aux);
+bool mb_try_fetch_aux(struct ap_mask_box *mb, uint64_t *seq_inout, uint8_t *dst, uint32_t cap, uint32_t *w,
+		      uint32_t *h, float *aux);
 /* Never blocks. true only if a mask newer than *seq_inout was copied into dst (cap bytes). */
 bool mb_try_fetch(struct ap_mask_box *mb, uint64_t *seq_inout, uint8_t *dst, uint32_t cap, uint32_t *w, uint32_t *h);

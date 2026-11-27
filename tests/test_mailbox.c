@@ -75,6 +75,20 @@ static void test_mask_seq(void)
 	mb_free(&mb);
 }
 
+static void test_mask_aux(void)
+{
+	struct ap_mask_box mb;
+	uint8_t m[2] = {1, 2}, dst[2];
+	uint64_t seq = 0;
+	uint32_t w, h;
+	float aux = 0.0f;
+	mb_init(&mb);
+	mb_publish_aux(&mb, m, 2, 1, 0.75f);
+	CHECK(mb_try_fetch_aux(&mb, &seq, dst, sizeof(dst), &w, &h, &aux));
+	CHECK(aux == 0.75f && seq == 1);
+	mb_free(&mb);
+}
+
 static void test_try_fetch_never_blocks(void)
 {
 	struct ap_mask_box mb;
@@ -139,6 +153,7 @@ int main(void)
 	RUN(test_latest_wins);
 	RUN(test_stop_unblocks);
 	RUN(test_mask_seq);
+	RUN(test_mask_aux);
 	RUN(test_try_fetch_never_blocks);
 	RUN(test_stress);
 	TEST_MAIN_END("test_mailbox");

@@ -1,4 +1,5 @@
 #include "engine.h"
+#include "prepost.h"
 #include "testutil.h"
 #include <stdint.h>
 #include <string.h>
@@ -112,6 +113,44 @@ static void test_engine_hq_cpu_astronaut(void)
 	eng_destroy(e);
 }
 
+static void test_engine_depth_astronaut(void)
+{
+	uint32_t dw, dh, fw, fh;
+	char err[256] = "";
+	eng_input_size(AP_ENGINE_DEPTH, &dw, &dh);
+	CHECK(dw == 320 && dh == 192);
+	eng_input_size(AP_ENGINE_FAST, &fw, &fh);
+	uint8_t *img = load_file("tests/data/astronaut_320x192.rgba", (size_t)dw * dh * 4);
+	uint8_t *fimg = load_file("tests/data/astronaut_256x144.rgba", (size_t)fw * fh * 4);
+	struct ap_engine *d = eng_create(AP_ENGINE_DEPTH, MODELS "tcmonodepth_tcsmallnet_192x320.onnx", false, err,
+					 sizeof(err));
+	struct ap_engine *f = eng_create(AP_ENGINE_FAST, MODELS "mediapipe.onnx", false, err, sizeof(err));
+	CHECK(d != NULL && f != NULL && img != NULL && fimg != NULL);
+	if (!d || !f || !img || !fimg)
+		goto out;
+	float *depth = malloc(sizeof(float) * dw * dh);
+	uint8_t *d8 = malloc((size_t)dw * dh), *mask = malloc((size_t)fw * fh), *inv = malloc((size_t)fw * fh);
+	CHECK(eng_run_depth(d, img, dw * 4, depth, err, sizeof(err)));
+	CHECK(eng_run(f, fimg, fw * 4, mask, err, sizeof(err)));
+	float lo, hi;
+	pp_minmax(depth, dw * dh, &lo, &hi);
+	pp_depth_to_u8(depth, dw * dh, lo, hi, d8);
+	for (uint32_t i = 0; i < fw * fh; i++)
+		inv[i] = (uint8_t)(255 - mask[i]);
+	const float in = pp_focus_depth(d8, dw, dh, mask, fw, fh, 0.0f);
+	const float outside = pp_focus_depth(d8, dw, dh, inv, fw, fh, 1.0f);
+	CHECK(in > outside + 0.1f); /* the person is nearer than the background */
+	free(depth);
+	free(d8);
+	free(mask);
+	free(inv);
+out:
+	eng_destroy(d);
+	eng_destroy(f);
+	free(img);
+	free(fimg);
+}
+
 int main(void)
 {
 	RUN(test_runtime_missing);
@@ -123,6 +162,7 @@ int main(void)
 	RUN(test_engine_missing_model);
 	RUN(test_engine_fast_astronaut);
 	RUN(test_engine_hq_cpu_astronaut);
+	RUN(test_engine_depth_astronaut);
 	eng_runtime_release();
 	TEST_MAIN_END("test_engine");
 }

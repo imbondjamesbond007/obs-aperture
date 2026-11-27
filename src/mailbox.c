@@ -105,7 +105,7 @@ void mb_free(struct ap_mask_box *mb)
 	memset(mb, 0, sizeof(*mb));
 }
 
-void mb_publish(struct ap_mask_box *mb, const uint8_t *mask, uint32_t w, uint32_t h)
+void mb_publish_aux(struct ap_mask_box *mb, const uint8_t *mask, uint32_t w, uint32_t h, float aux)
 {
 	const size_t bytes = (size_t)w * h;
 	plat_mutex_lock(&mb->lock);
@@ -113,12 +113,19 @@ void mb_publish(struct ap_mask_box *mb, const uint8_t *mask, uint32_t w, uint32_
 		memcpy(mb->mask, mask, bytes);
 		mb->w = w;
 		mb->h = h;
+		mb->aux = aux;
 		mb->seq++;
 	}
 	plat_mutex_unlock(&mb->lock);
 }
 
-bool mb_try_fetch(struct ap_mask_box *mb, uint64_t *seq_inout, uint8_t *dst, uint32_t cap, uint32_t *w, uint32_t *h)
+void mb_publish(struct ap_mask_box *mb, const uint8_t *mask, uint32_t w, uint32_t h)
+{
+	mb_publish_aux(mb, mask, w, h, 0.0f);
+}
+
+bool mb_try_fetch_aux(struct ap_mask_box *mb, uint64_t *seq_inout, uint8_t *dst, uint32_t cap, uint32_t *w,
+		      uint32_t *h, float *aux)
 {
 	if (!plat_mutex_trylock(&mb->lock))
 		return false;
@@ -127,9 +134,16 @@ bool mb_try_fetch(struct ap_mask_box *mb, uint64_t *seq_inout, uint8_t *dst, uin
 		memcpy(dst, mb->mask, (size_t)mb->w * mb->h);
 		*w = mb->w;
 		*h = mb->h;
+		if (aux)
+			*aux = mb->aux;
 		*seq_inout = mb->seq;
 		copied = true;
 	}
 	plat_mutex_unlock(&mb->lock);
 	return copied;
+}
+
+bool mb_try_fetch(struct ap_mask_box *mb, uint64_t *seq_inout, uint8_t *dst, uint32_t cap, uint32_t *w, uint32_t *h)
+{
+	return mb_try_fetch_aux(mb, seq_inout, dst, cap, w, h, NULL);
 }
