@@ -50,3 +50,14 @@ int ap_tap_count(float radius_work_px)
 		taps = 128;
 	return (int)taps;
 }
+
+float ap_refine_stability(int stability_pct, int matte)
+{
+	if (matte)
+		return 0.0f;
+	if (stability_pct < 0)
+		stability_pct = 0;
+	if (stability_pct > 100)
+		stability_pct = 100;
+	return (float)stability_pct / 100.0f;
+}

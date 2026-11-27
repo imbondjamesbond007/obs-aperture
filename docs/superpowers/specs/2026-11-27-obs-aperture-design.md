@@ -100,6 +100,8 @@ Graphics work in OBS's graphics thread (libobs `gs_*`, one `.effect` file). Dete
 5. Upload: graphics thread **try-locks** the mailbox; if newer, `gs_texture_set_image` into a dynamic mask texture.
 6. Mask refine (mask resolution): temporal smoothing vs. previous refined mask (Stability; less smoothing where the mask
    changes a lot), edge offset.
+   Revision: High Quality skips this smoothing (RVM is recurrent; smoothing on top left a ghost of the hair
+   where the head had just been). Stability applies to Fast only.
 7. Full-res alpha in composite: joint-bilateral upsample guided by source luma, then `smoothstep` feather (Softness).
 8. Blur mode, lens blur at ¼ res (⅛ for large radii): weights `w = (1 − alpha) · (1 + gain · max(0, luma − 0.7)²)`,
    golden-angle (Vogel) spiral disc sampling with 24–96 taps, **normalized convolution** `Σ(c·w)/Σw` so person pixels

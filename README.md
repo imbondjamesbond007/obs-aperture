@@ -17,7 +17,7 @@ Right-click your camera source, choose **Filters**, click **+** under Effect Fil
 | Aperture | f/1.2 (very blurry) to f/16 (barely blurred) |
 | Bokeh highlights | How strongly bright background points bloom into round discs |
 | Edge softness / Edge offset | Feather and grow/shrink the cutout |
-| Stability | Smooths the cutout over time (less flicker, slightly slower to follow movement) |
+| Stability | Fast engine: smooths the cutout over time (less flicker, slightly slower to follow movement). High Quality is already steady and ignores it, so no ghost hair trails behind you |
 | Show mask | Shows what stays sharp (white) |
 
 Measured on a Ryzen 7 7800X3D + Radeon RX 9070 XT with a 4K/30 webcam on a 1440p/60 canvas: Fast + depth

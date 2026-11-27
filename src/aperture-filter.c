@@ -226,7 +226,8 @@ static void upload_and_refine(struct ap_filter *f, uint32_t mw, uint32_t mh)
 	gs_effect_set_texture(f->p_mask_new, f->mask_tex);
 	gs_effect_set_texture(f->p_mask_prev,
 			      f->have_refined ? gs_texrender_get_texture(f->tr_ref[f->ref_cur]) : f->mask_tex);
-	gs_effect_set_float(f->p_stability, (float)f->cur.stability / 100.0f);
+	gs_effect_set_float(f->p_stability,
+			    ap_refine_stability(f->cur.stability, wk_active_kind(f->worker) == AP_ENGINE_HQ));
 	if (run_pass(f, f->tr_ref[next], mw, mh, "MaskRefine")) {
 		f->ref_cur = next;
 		f->have_refined = true;
@@ -427,6 +428,7 @@ static obs_properties_t *ap_properties(void *data)
 	obs_properties_add_int_slider(props, "offset", T("Offset"), -10, 10, 1);
 	p = obs_properties_add_int_slider(props, "stability", T("Stability"), 0, 100, 1);
 	obs_property_int_set_suffix(p, "%");
+	obs_property_set_long_description(p, T("Stability.Tip"));
 	obs_properties_add_bool(props, "show_mask", T("ShowMask"));
 
 	char status[700];
