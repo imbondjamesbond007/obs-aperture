@@ -3,7 +3,30 @@
 Lens-style background blur with a real f-stop control, and background removal without a green screen, as a
 single OBS Studio filter. Everything runs locally on your PC.
 
-Status: in development (v0.1.0). Windows x64, OBS 32.x.
+Status: v0.1.0. Windows x64, OBS 32.x.
+
+## Using it
+
+Right-click your camera source, choose **Filters**, click **+** under Effect Filters and pick **Aperture**.
+
+| Setting | What it does |
+|---|---|
+| Mode | **Blur background**, or **Remove background** (transparent, like a green screen without one) |
+| Quality | **Fast (CPU)**: small person detector on one CPU core. **High Quality (GPU)**: matting model via DirectML, cleaner hair and edges. Falls back to Fast by itself if the GPU path fails. |
+| Depth-aware blur | Blur grows with distance from you, like a real lens: things right behind you get slightly soft, the far wall fully blurred. The cutout only keeps your own outline crisp. |
+| Aperture | f/1.2 (very blurry) to f/16 (barely blurred) |
+| Bokeh highlights | How strongly bright background points bloom into round discs |
+| Edge softness / Edge offset | Feather and grow/shrink the cutout |
+| Stability | Smooths the cutout over time (less flicker, slightly slower to follow movement) |
+| Show mask | Shows what stays sharp (white) |
+
+Measured on a Ryzen 7 7800X3D + Radeon RX 9070 XT with a 4K/30 webcam on a 1440p/60 canvas: Fast + depth
+13.5 ms per camera frame on one CPU core; High Quality + depth 5.5 ms on the GPU; OBS at 60/60 FPS, 3.7–5.8% total CPU.
+
+## Installing
+
+Copy the contents of `obs-aperture-<version>-windows-x64` (from `tools/package.sh`) into your OBS folder, so that
+`obs-plugins/64bit/obs-aperture.dll` and `data/obs-plugins/obs-aperture/` land next to OBS's own plugins. Close OBS first.
 
 ## Building
 
