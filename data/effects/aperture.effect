@@ -1,0 +1,173 @@
+// Aperture for OBS - lens blur and background removal passes.
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Mirrors tests/ref_lens.py (keep the two in sync).
+
+uniform float4x4 ViewProj;
+uniform texture2d image;     // Downscale: source; LensBlur: working-res colour; Composite: full-res source
+uniform texture2d mask;      // LensBlur / Composite: refined person mask (red channel)
+uniform texture2d mask_new;  // MaskRefine: newest detector mask
+uniform texture2d mask_prev; // MaskRefine: previous refined mask
+uniform texture2d blurred;   // Composite: blurred background
+
+uniform float2 texel;        // size of one texel of `image` (Downscale, LensBlur)
+uniform float2 mask_texel;   // size of one texel of `mask` (Composite)
+uniform float stability;     // 0..1
+uniform float radius;        // blur radius in working-res pixels
+uniform float taps;          // number of spiral taps (24..96)
+uniform float highlight;     // 0..1 bokeh highlight boost
+uniform float softness;      // 0..1 edge feather
+uniform float offset;        // -1..1 grow/shrink the cutout
+uniform float mode;          // 0 blur, 1 remove, 2 show mask
+
+sampler_state linearClamp {
+	Filter   = Linear;
+	AddressU = Clamp;
+	AddressV = Clamp;
+};
+
+struct VertData {
+	float4 pos : POSITION;
+	float2 uv  : TEXCOORD0;
+};
+
+VertData VSDefault(VertData v_in)
+{
+	VertData vert_out;
+	vert_out.pos = mul(float4(v_in.pos.xyz, 1.0), ViewProj);
+	vert_out.uv  = v_in.uv;
+	return vert_out;
+}
+
+float Luma(float3 c)
+{
+	return dot(c, float3(0.2126, 0.7152, 0.0722));
+}
+
+float Smooth(float e0, float e1, float x)
+{
+	float t = saturate((x - e0) / (e1 - e0));
+	return t * t * (3.0 - 2.0 * t);
+}
+
+// ---------------------------------------------------------------- Downscale
+// Four bilinear taps half a source texel from the centre: averages a 4x4 texel area.
+float4 PSDownscale(VertData v_in) : TARGET
+{
+	float2 o = texel * 0.5;
+	float4 c = image.Sample(linearClamp, v_in.uv + float2(-o.x, -o.y));
+	c += image.Sample(linearClamp, v_in.uv + float2( o.x, -o.y));
+	c += image.Sample(linearClamp, v_in.uv + float2(-o.x,  o.y));
+	c += image.Sample(linearClamp, v_in.uv + float2( o.x,  o.y));
+	return c * 0.25;
+}
+
+// ---------------------------------------------------------------- MaskRefine
+// More history where the mask barely changed; follows big changes immediately.
+float4 PSMaskRefine(VertData v_in) : TARGET
+{
+	float n = mask_new.Sample(linearClamp, v_in.uv).r;
+	float p = mask_prev.Sample(linearClamp, v_in.uv).r;
+	float k = stability * 0.85 * (1.0 - Smooth(0.15, 0.5, abs(n - p)));
+	float m = lerp(n, p, k);
+	return float4(m, m, m, 1.0);
+}
+
+// ---------------------------------------------------------------- LensBlur
+// Normalized golden-angle (Vogel) spiral disc blur of the background only:
+// person pixels get zero weight, so they never smear into the background.
+float4 PSLensBlur(VertData v_in) : TARGET
+{
+	float3 acc = float3(0.0, 0.0, 0.0);
+	float wsum = 0.0;
+	for (int i = 0; i < 96; i++) {
+		if (float(i) >= taps)
+			break;
+		float fi = float(i);
+		float r = sqrt((fi + 0.5) / taps) * radius;
+		float th = fi * 2.39996323;
+		float2 uv = v_in.uv + float2(cos(th), sin(th)) * r * texel;
+		float3 c = image.SampleLevel(linearClamp, uv, 0.0).rgb;
+		float m = mask.SampleLevel(linearClamp, uv, 0.0).r;
+		float hl = max(0.0, Luma(c) - 0.7);
+		float w = (1.0 - m) * (1.0 + highlight * 60.0 * hl * hl);
+		acc += c * w;
+		wsum += w;
+	}
+	float3 centre = image.Sample(linearClamp, v_in.uv).rgb;
+	float3 outc = wsum > 0.0001 ? acc / wsum : centre;
+	return float4(outc, 1.0);
+}
+
+// ---------------------------------------------------------------- Composite
+// Joint-bilateral upsample of the low-res mask guided by the full-res picture,
+// then feather, then blur / remove / show-mask.
+float UpsampleMask(float2 uv)
+{
+	float lc = Luma(image.Sample(linearClamp, uv).rgb);
+	float acc = 0.0;
+	float wsum = 0.0;
+	for (int y = -1; y <= 1; y++) {
+		for (int x = -1; x <= 1; x++) {
+			float2 suv = uv + float2(float(x), float(y)) * mask_texel;
+			float m = mask.SampleLevel(linearClamp, suv, 0.0).r;
+			float ls = Luma(image.SampleLevel(linearClamp, suv, 0.0).rgb);
+			float d = lc - ls;
+			float spatial = (x == 0 && y == 0) ? 1.0 : ((x == 0 || y == 0) ? 0.6 : 0.36);
+			float w = spatial * exp(-d * d * 200.0);
+			acc += m * w;
+			wsum += w;
+		}
+	}
+	return acc / max(wsum, 0.0001);
+}
+
+float4 PSComposite(VertData v_in) : TARGET
+{
+	float4 src = image.Sample(linearClamp, v_in.uv);
+	float a = saturate(UpsampleMask(v_in.uv) + offset * 0.15);
+	float width = 0.02 + 0.33 * softness;
+	a = Smooth(0.5 - width, 0.5 + width, a);
+
+	if (mode > 1.5)
+		return float4(a, a, a, 1.0);
+	if (mode > 0.5)
+		return float4(src.rgb * a, src.a * a); // premultiplied
+	float3 bg = blurred.Sample(linearClamp, v_in.uv).rgb;
+	return float4(lerp(bg, src.rgb, a), src.a);
+}
+
+technique Downscale
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSDownscale(v_in);
+	}
+}
+
+technique MaskRefine
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSMaskRefine(v_in);
+	}
+}
+
+technique LensBlur
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSLensBlur(v_in);
+	}
+}
+
+technique Composite
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSComposite(v_in);
+	}
+}
