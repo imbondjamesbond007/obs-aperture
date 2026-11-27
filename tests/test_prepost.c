@@ -1,5 +1,6 @@
 #include "prepost.h"
 #include "testutil.h"
+#include <string.h>
 
 static void test_half_roundtrip(void)
 {
@@ -50,6 +51,59 @@ static void test_f32_mask(void)
 	CHECK(mask[3] == 0);
 }
 
+static void test_resize(void)
+{
+	/* 2x2 -> 1x1 averages */
+	const uint8_t q[16] = {0, 0, 0, 255, 100, 0, 0, 255, 0, 200, 0, 255, 0, 0, 40, 255};
+	uint8_t one[4];
+	pp_resize_rgba_bilinear(q, 2, 2, 8, one, 1, 1);
+	CHECK(one[0] == 25 && one[1] == 50 && one[2] == 10 && one[3] == 255);
+	/* 1x1 -> 2x2 copies */
+	const uint8_t px[4] = {10, 20, 30, 40};
+	uint8_t four[16];
+	pp_resize_rgba_bilinear(px, 1, 1, 4, four, 2, 2);
+	for (int i = 0; i < 4; i++)
+		CHECK(four[i * 4] == 10 && four[i * 4 + 1] == 20 && four[i * 4 + 2] == 30 && four[i * 4 + 3] == 40);
+	/* same size is the identity */
+	uint8_t same[16];
+	pp_resize_rgba_bilinear(q, 2, 2, 8, same, 2, 2);
+	CHECK(memcmp(same, q, 16) == 0);
+}
+
+static void test_nchw_255(void)
+{
+	float out[6] = {0};
+	pp_rgba_to_nchw_f32_255(k_img, 8, 2, 1, out);
+	CHECK_NEAR(out[0], 255.0, 1e-4); /* R plane, pixel 0 */
+	CHECK_NEAR(out[3], 128.0, 1e-4); /* G plane, pixel 1 */
+	CHECK_NEAR(out[5], 255.0, 1e-4); /* B plane, pixel 1 */
+}
+
+static void test_depth_u8(void)
+{
+	const float v[5] = {1.0f, 2.0f, 3.0f, 0.0f, 9.0f};
+	float lo, hi;
+	uint8_t out[5];
+	pp_minmax(v, 5, &lo, &hi);
+	CHECK(lo == 0.0f && hi == 9.0f);
+	pp_depth_to_u8(v, 5, 1.0f, 3.0f, out);
+	CHECK(out[0] == 0);
+	CHECK(out[1] >= 127 && out[1] <= 128);
+	CHECK(out[2] == 255);
+	CHECK(out[3] == 0);   /* clamped low */
+	CHECK(out[4] == 255); /* clamped high */
+}
+
+static void test_focus(void)
+{
+	/* 4x2 depth, 2x1 mask: left half is the person */
+	const uint8_t depth[8] = {200, 200, 50, 50, 200, 200, 50, 50};
+	const uint8_t mask[2] = {255, 0};
+	CHECK_NEAR(pp_focus_depth(depth, 4, 2, mask, 2, 1, 0.5f), 200.0 / 255.0, 1e-4);
+	const uint8_t none[2] = {0, 0};
+	CHECK_NEAR(pp_focus_depth(depth, 4, 2, none, 2, 1, 0.7f), 0.7, 1e-6);
+}
+
 static void test_logits(void)
 {
 	const float logits[6] = {-10, 10, 10, -10, 0, 0};
@@ -82,6 +136,10 @@ int main(void)
 	RUN(test_nchw_f16);
 	RUN(test_nchw_f32);
 	RUN(test_f32_mask);
+	RUN(test_resize);
+	RUN(test_nchw_255);
+	RUN(test_depth_u8);
+	RUN(test_focus);
 	RUN(test_logits);
 	RUN(test_f16_mask);
 	TEST_MAIN_END("test_prepost");

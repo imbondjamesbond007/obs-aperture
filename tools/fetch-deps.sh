@@ -56,7 +56,8 @@ if ! ls "$DEPS"/ort/linux/libonnxruntime.so* >/dev/null 2>&1; then
 fi
 
 # Models
-for f in mediapipe.onnx mediapipe.onnx.license rvm_mobilenetv3_fp16.onnx rvm_mobilenetv3_fp32.onnx LICENSE-RVM; do
+for f in mediapipe.onnx mediapipe.onnx.license rvm_mobilenetv3_fp16.onnx rvm_mobilenetv3_fp32.onnx LICENSE-RVM \
+         tcmonodepth_tcsmallnet_192x320.onnx tcmonodepth_tcsmallnet_192x320.onnx.license; do
   cp "$MODELS_SRC/$f" "$DEPS/models/$f"
 done
 echo "deps OK"
