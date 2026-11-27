@@ -33,16 +33,17 @@ static void test_detect_sync_rate(void)
 
 static void test_ring(void)
 {
+	/* read the slot written one detection ago: >= 16 ms old, so mapping it never stalls the GPU */
 	uint32_t w, r;
 	bool valid;
 	sched_ring_slots(0, &w, &r, &valid);
 	CHECK(w == 0 && !valid);
 	sched_ring_slots(1, &w, &r, &valid);
-	CHECK(w == 1 && !valid);
+	CHECK(w == 1 && valid && r == 0);
 	sched_ring_slots(2, &w, &r, &valid);
-	CHECK(w == 2 && valid && r == 0);
+	CHECK(w == 2 && valid && r == 1);
 	sched_ring_slots(3, &w, &r, &valid);
-	CHECK(w == 0 && valid && r == 1);
+	CHECK(w == 0 && valid && r == 2);
 }
 
 static void test_pick_level(void)

@@ -22,7 +22,7 @@ void sched_mark_cached(struct ap_sched *s, uint64_t frame_time, uint32_t w, uint
 void sched_invalidate(struct ap_sched *s);
 /* async: detect only when the camera delivered a new frame; otherwise rate-limited. Records the detection. */
 bool sched_should_detect(struct ap_sched *s, bool async, bool new_frame, uint64_t now_ns);
-/* n = number of detections submitted so far. Write slot n%3; read the slot written two detections ago. */
+/* n = number of detections so far. Write slot n%3; read the slot written one detection ago (>= 16 ms old). */
 void sched_ring_slots(uint32_t n, uint32_t *write_slot, uint32_t *read_slot, bool *read_valid);
 /* Halving chain: level 0 = full size, each next level half (min 1). */
 void sched_level_sizes(uint32_t w, uint32_t h, uint32_t *lw, uint32_t *lh, int n_levels);

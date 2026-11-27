@@ -42,8 +42,8 @@ bool sched_should_detect(struct ap_sched *s, bool async, bool new_frame, uint64_
 void sched_ring_slots(uint32_t n, uint32_t *write_slot, uint32_t *read_slot, bool *read_valid)
 {
 	*write_slot = n % AP_STAGE_RING;
-	*read_slot = (n + 1) % AP_STAGE_RING;
-	*read_valid = n >= AP_STAGE_RING - 1;
+	*read_slot = (n + AP_STAGE_RING - 1) % AP_STAGE_RING;
+	*read_valid = n >= 1;
 }
 
 void sched_level_sizes(uint32_t w, uint32_t h, uint32_t *lw, uint32_t *lh, int n_levels)
