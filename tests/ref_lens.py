@@ -13,8 +13,8 @@ HIGHLIGHT_GAIN = 60.0
 HIGHLIGHT_KNEE = 0.7
 DEPTH_DEAD_ZONE = 0.05   # depth difference that stays perfectly sharp
 DEPTH_FULL_BLUR = 0.40   # depth difference that gets the full aperture blur
-DEPTH_BEHIND_START = 0.15  # mask pixels this far behind the subject start to be dropped
-DEPTH_BEHIND_END = 0.30
+DEPTH_BEHIND_START = 0.35  # mask pixels this far behind the subject start to be dropped (Fast only);
+DEPTH_BEHIND_END = 0.50    # coarse depth puts hair edges ~0.3 behind the face, so stay above that
 
 
 def luma(rgb):
@@ -64,12 +64,19 @@ def mask_refine(mask_new, mask_prev, stability):
     return mask_new * (1.0 - k) + mask_prev * k
 
 
-def composite(src, blurred, alpha, softness, offset, mode):
+def edge_alpha(alpha, softness, offset, matte):
+    """matte (High Quality): the model's alpha is a real matte, keep it. Otherwise feather the probability."""
+    a = np.clip(alpha + offset * 0.15, 0.0, 1.0)
+    if matte:
+        return a
+    width = 0.02 + 0.33 * softness
+    return smoothstep(0.5 - width, 0.5 + width, a)
+
+
+def composite(src, blurred, alpha, softness, offset, mode, matte=False):
     """src/blurred (H,W,3), alpha (H,W) already upsampled. mode 0 blur, 1 remove, 2 show mask.
     Returns premultiplied RGBA."""
-    a = np.clip(alpha + offset * 0.15, 0.0, 1.0)
-    width = 0.02 + 0.33 * softness
-    a = smoothstep(0.5 - width, 0.5 + width, a)[..., None]
+    a = edge_alpha(alpha, softness, offset, matte)[..., None]
     one = np.ones_like(a)
     if mode == 0:
         return np.concatenate([blurred * (1.0 - a) + src * a, one], axis=2)
@@ -78,20 +85,18 @@ def composite(src, blurred, alpha, softness, offset, mode):
     return np.concatenate([np.repeat(a, 3, axis=2), one], axis=2)
 
 
-def sharpness(mask, depth, focus):
+def sharpness(mask, depth, focus, gate=True):
     """Depth mode. Returns (R, G): R = person alpha, dropping pixels clearly behind the subject;
     G = 1 - circle of confusion from the distance to the focus plane. depth: larger = nearer."""
     behind = np.maximum(0.0, focus - depth)
-    r = mask * (1.0 - smoothstep(DEPTH_BEHIND_START, DEPTH_BEHIND_END, behind))
+    r = mask * (1.0 - smoothstep(DEPTH_BEHIND_START, DEPTH_BEHIND_END, behind)) if gate else mask
     coc = np.clip((np.abs(depth - focus) - DEPTH_DEAD_ZONE) / (DEPTH_FULL_BLUR - DEPTH_DEAD_ZONE), 0.0, 1.0)
     return r, 1.0 - coc
 
 
-def composite_depth(src, mid, full, r, g, softness, offset):
-    """Depth mode blur: sharp -> medium blur -> full blur by b = 1 - max(feathered R, G)."""
-    a = np.clip(r + offset * 0.15, 0.0, 1.0)
-    width = 0.02 + 0.33 * softness
-    a = smoothstep(0.5 - width, 0.5 + width, a)
+def composite_depth(src, mid, full, r, g, softness, offset, matte=False):
+    """Depth mode blur: sharp -> medium blur -> full blur by b = 1 - max(edge alpha of R, G)."""
+    a = edge_alpha(r, softness, offset, matte)
     b = (1.0 - np.maximum(a, g))[..., None]
     near = src + (mid - src) * np.clip(b * 3.0, 0.0, 1.0)
     far = mid + (full - mid) * np.clip((b - 1.0 / 3.0) * 1.5, 0.0, 1.0)
@@ -158,7 +163,7 @@ def test_depth_sharpness_cases():
     one = np.ones(1, np.float32)
     r, g = sharpness(one, np.array([0.8], np.float32), focus)          # me, in focus
     assert r[0] > 0.99 and g[0] > 0.99
-    r, g = sharpness(one, np.array([0.4], np.float32), focus)          # in the mask but 0.4 behind (chair glitch)
+    r, g = sharpness(one, np.array([0.25], np.float32), focus)         # in the mask but 0.55 behind (mask glitch)
     assert r[0] < 0.01 and g[0] < 0.01
     r, g = sharpness(np.zeros(1, np.float32), np.array([0.2], np.float32), focus)  # wall 0.6 behind
     assert g[0] < 0.01
@@ -179,6 +184,27 @@ def test_depth_composite_blends_levels():
     rp = np.array([[0.0, 1.0, 0.0]], np.float32)  # the person keeps their own crisp outline
     out = composite_depth(src, mid, full, rp, np.zeros((1, 3), np.float32), softness=0.3, offset=0.0)
     assert out[0, 1, 0] < 1e-5
+
+
+def test_matte_keeps_partial_hair_alpha():
+    """High Quality gives a true alpha matte: curly-hair alpha 0.3 must survive, not be feathered to 0."""
+    src = np.ones((1, 1, 3), np.float32); bg = np.zeros((1, 1, 3), np.float32)
+    alpha = np.array([[0.3]], np.float32)
+    out = composite(src, bg, alpha, softness=0.3, offset=0.0, mode=0, matte=True)
+    assert abs(out[0, 0, 0] - 0.3) < 1e-4
+    out = composite(src, bg, alpha, softness=0.3, offset=0.0, mode=0, matte=False)  # Fast: feathered
+    assert out[0, 0, 0] < 0.05
+
+
+def test_depth_gate_keeps_hair_edges():
+    """Coarse depth puts hair edges ~0.29 behind the face; the gate must keep them and only drop far things."""
+    mask = np.array([0.8, 1.0], np.float32)
+    depth = np.array([0.88 - 0.29, 0.88 - 0.55], np.float32)   # hair edge, far wall patch
+    r, _ = sharpness(mask, depth, 0.88, gate=True)
+    assert r[0] >= 0.75 * 0.8, f"hair edge cut: {r[0]:.2f}"
+    assert r[1] < 0.01
+    r, _ = sharpness(mask, depth, 0.88, gate=False)            # High Quality matte: no gate
+    assert np.allclose(r, mask)
 
 
 def test_composite_keeps_person():

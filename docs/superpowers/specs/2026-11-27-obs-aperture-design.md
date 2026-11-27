@@ -184,3 +184,8 @@ drops the chair from the cutout, but the falloff stays flat).
   |depth − focus| (dead zone 0.05, full blur at 0.40). Lens blur weights samples by 1 − max(R, G). Composite blends
   sharp → medium blur (R/3) → full blur (R) by 1 − max(feathered R, G). Remove mode uses R.
 - Setting: **Depth-aware blur** (`depth`, default on). Off = the previous flat blur.
+
+**Revision after on-PC test (hair):** curly hair was being cut. Two causes, both measured on the user's frame:
+(1) the composite feathered the High Quality *matte* into hard in/out (5% of hair pixels lost) — High Quality now
+uses its alpha as is, Fast keeps the feather; (2) the depth gate (0.15–0.30 behind) cut hair edges that the coarse depth
+map places ~0.3 behind the face (12.6% of hair pixels) — the gate now applies to Fast only and starts at 0.35 behind.

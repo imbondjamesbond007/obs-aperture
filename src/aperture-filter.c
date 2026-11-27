@@ -54,7 +54,7 @@ struct ap_filter {
 	gs_effect_t *effect;
 	gs_eparam_t *p_image, *p_mask, *p_mask_new, *p_mask_prev, *p_blurred, *p_texel, *p_mask_texel, *p_stability,
 		*p_radius, *p_taps, *p_highlight, *p_softness, *p_offset, *p_mode, *p_blurred_mid, *p_depth, *p_focus,
-		*p_depth_on;
+		*p_depth_on, *p_matte, *p_gate;
 	gs_texrender_t *tr_src, *tr_level[LEVELS], *tr_det, *tr_ref[2], *tr_blur, *tr_blur_mid, *tr_sharp, *tr_cache;
 	gs_stagesurf_t *stage[AP_STAGE_RING];
 	uint32_t stage_w, stage_h, detect_n;
@@ -300,6 +300,8 @@ static void *ap_create(obs_data_t *settings, obs_source_t *source)
 		f->p_depth = gs_effect_get_param_by_name(f->effect, "depth");
 		f->p_focus = gs_effect_get_param_by_name(f->effect, "focus");
 		f->p_depth_on = gs_effect_get_param_by_name(f->effect, "depth_on");
+		f->p_matte = gs_effect_get_param_by_name(f->effect, "matte");
+		f->p_gate = gs_effect_get_param_by_name(f->effect, "gate");
 	}
 	f->tr_src = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
 	for (int i = 1; i < LEVELS; i++)
@@ -555,6 +557,10 @@ static void ap_render(void *data, gs_effect_t *unused)
 		}
 	}
 	const bool depth_active = f->cur.depth && f->have_depth;
+	/* High Quality returns a real alpha matte (keep hair detail); Fast returns a probability (feather, gate) */
+	const bool matte = wk_active_kind(f->worker) == AP_ENGINE_HQ;
+	gs_effect_set_float(f->p_matte, matte ? 1.0f : 0.0f);
+	gs_effect_set_float(f->p_gate, matte ? 0.0f : 1.0f);
 	gs_texture_t *sharp = refined;
 	if (depth_active) {
 		gs_effect_set_texture(f->p_mask, refined);

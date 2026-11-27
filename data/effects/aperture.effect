@@ -22,6 +22,8 @@ uniform float offset;        // -1..1 grow/shrink the cutout
 uniform float mode;          // 0 blur, 1 remove, 2 show mask
 uniform float focus;         // Sharpness: depth of the subject, 0..1
 uniform float depth_on;      // Composite: 1 = depth-aware blur, 0 = flat blur
+uniform float matte;         // Composite: 1 = the mask is a true alpha matte (High Quality), keep its partial alpha
+uniform float gate;          // Sharpness: 1 = drop mask pixels far behind the subject (Fast model only)
 
 sampler_state linearClamp {
 	Filter   = Linear;
@@ -84,7 +86,8 @@ float4 PSSharpness(VertData v_in) : TARGET
 	float m = mask.Sample(linearClamp, v_in.uv).r;
 	float d = depth.Sample(linearClamp, v_in.uv).r;
 	float behind = max(0.0, focus - d);
-	float r = m * (1.0 - Smooth(0.15, 0.30, behind));
+	// coarse depth puts hair edges ~0.3 behind the face: only drop things clearly far behind
+	float r = gate > 0.5 ? m * (1.0 - Smooth(0.35, 0.50, behind)) : m;
 	float coc = saturate((abs(d - focus) - 0.05) / (0.40 - 0.05));
 	return float4(r, 1.0 - coc, 0.0, 1.0);
 }
@@ -144,8 +147,10 @@ float4 PSComposite(VertData v_in) : TARGET
 	float4 src = image.Sample(linearClamp, v_in.uv);
 	float2 up = UpsampleMask(v_in.uv);
 	float a = saturate(up.x + offset * 0.15);
-	float width = 0.02 + 0.33 * softness;
-	a = Smooth(0.5 - width, 0.5 + width, a);
+	if (matte < 0.5) { // a probability (Fast): feather it; a matte (High Quality) keeps hair detail as is
+		float width = 0.02 + 0.33 * softness;
+		a = Smooth(0.5 - width, 0.5 + width, a);
+	}
 	float s = depth_on > 0.5 ? max(a, up.y) : a; // what stays sharp
 
 	if (mode > 1.5)
