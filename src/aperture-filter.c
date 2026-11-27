@@ -561,13 +561,12 @@ static void ap_render(void *data, gs_effect_t *unused)
 	const bool depth_active = f->cur.depth && f->have_depth;
 	/* High Quality returns a real alpha matte (keep hair detail); Fast returns a probability (feather, gate) */
 	const bool matte = wk_active_kind(f->worker) == AP_ENGINE_HQ;
-	gs_effect_set_float(f->p_matte, matte ? 1.0f : 0.0f);
-	gs_effect_set_float(f->p_gate, matte ? 0.0f : 1.0f);
 	gs_texture_t *sharp = refined;
 	if (depth_active) {
 		gs_effect_set_texture(f->p_mask, refined);
 		gs_effect_set_texture(f->p_depth, f->depth_tex);
 		gs_effect_set_float(f->p_focus, f->focus);
+		gs_effect_set_float(f->p_gate, matte ? 0.0f : 1.0f);
 		gs_texture_t *t = run_pass(f, f->tr_sharp, f->mask_w, f->mask_h, "Sharpness");
 		if (t)
 			sharp = t;
@@ -605,6 +604,8 @@ static void ap_render(void *data, gs_effect_t *unused)
 	gs_effect_set_float(f->p_softness, (float)f->cur.softness / 100.0f);
 	gs_effect_set_float(f->p_offset, (float)f->cur.offset / 10.0f);
 	gs_effect_set_float(f->p_mode, f->cur.show_mask ? 2.0f : (float)f->cur.mode);
+	/* OBS clears every parameter when a pass ends: set each one right before the pass that uses it */
+	gs_effect_set_float(f->p_matte, matte ? 1.0f : 0.0f);
 	gs_texture_t *out = run_pass(f, f->tr_cache, w, h, "Composite");
 	if (!out) {
 		draw_texture(lvl[0], w, h);
