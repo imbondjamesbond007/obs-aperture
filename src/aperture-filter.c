@@ -18,6 +18,7 @@
 #define T(s) obs_module_text(s)
 #define LEVELS 5 /* full, 1/2, 1/4, 1/8, 1/16 */
 #define MASK_CAP (640u * 360u)
+#define DEPTH_CAP (320u * 192u)
 #define STATUS_LOG_INTERVAL 5.0f
 
 #ifdef _WIN32
@@ -28,7 +29,7 @@
 
 struct ap_settings {
 	int mode, quality, aperture, bokeh, softness, offset, stability;
-	bool show_mask;
+	bool show_mask, depth;
 };
 
 struct ap_filter {
@@ -48,11 +49,13 @@ struct ap_filter {
 	/* graphics thread only */
 	struct ap_settings cur;
 	int worker_kind;
+	bool worker_depth;
 	struct ap_sched sched;
 	gs_effect_t *effect;
 	gs_eparam_t *p_image, *p_mask, *p_mask_new, *p_mask_prev, *p_blurred, *p_texel, *p_mask_texel, *p_stability,
-		*p_radius, *p_taps, *p_highlight, *p_softness, *p_offset, *p_mode;
-	gs_texrender_t *tr_src, *tr_level[LEVELS], *tr_det, *tr_ref[2], *tr_blur, *tr_cache;
+		*p_radius, *p_taps, *p_highlight, *p_softness, *p_offset, *p_mode, *p_blurred_mid, *p_depth, *p_focus,
+		*p_depth_on;
+	gs_texrender_t *tr_src, *tr_level[LEVELS], *tr_det, *tr_ref[2], *tr_blur, *tr_blur_mid, *tr_sharp, *tr_cache;
 	gs_stagesurf_t *stage[AP_STAGE_RING];
 	uint32_t stage_w, stage_h, detect_n;
 	gs_texture_t *mask_tex;
@@ -61,6 +64,11 @@ struct ap_filter {
 	uint64_t mask_seq;
 	int ref_cur;
 	bool have_refined;
+	gs_texture_t *depth_tex;
+	uint8_t *depth_cpu;
+	uint64_t depth_seq;
+	float focus;
+	bool have_depth;
 	uint32_t src_w, src_h;
 	float status_timer;
 	char last_status[600];
@@ -78,25 +86,29 @@ static void read_settings(struct ap_settings *s, obs_data_t *data)
 	s->offset = (int)obs_data_get_int(data, "offset");
 	s->stability = (int)obs_data_get_int(data, "stability");
 	s->show_mask = obs_data_get_bool(data, "show_mask");
+	s->depth = obs_data_get_bool(data, "depth");
 }
 
 static void reset_mask_state(struct ap_filter *f)
 {
 	f->mask_seq = 0;
 	f->have_refined = false;
+	f->depth_seq = 0;
+	f->have_depth = false;
 	f->detect_n = 0;
 	sched_invalidate(&f->sched);
 }
 
 /* graphics thread */
-static void swap_worker(struct ap_filter *f, int kind)
+static void swap_worker(struct ap_filter *f, int kind, bool depth)
 {
-	struct ap_worker_cfg cfg = {(enum ap_engine_kind)kind, f->data_dir, USE_GPU};
+	struct ap_worker_cfg cfg = {(enum ap_engine_kind)kind, f->data_dir, USE_GPU, depth};
 	struct ap_worker *nw = wk_start(&cfg);
 	plat_mutex_lock(&f->worker_lock);
 	struct ap_worker *old = f->worker;
 	f->worker = nw;
 	f->worker_kind = kind;
+	f->worker_depth = depth;
 	plat_mutex_unlock(&f->worker_lock);
 	wk_stop_async(old); /* never stall the graphics thread on an engine load */
 	reset_mask_state(f);
@@ -284,6 +296,10 @@ static void *ap_create(obs_data_t *settings, obs_source_t *source)
 		f->p_softness = gs_effect_get_param_by_name(f->effect, "softness");
 		f->p_offset = gs_effect_get_param_by_name(f->effect, "offset");
 		f->p_mode = gs_effect_get_param_by_name(f->effect, "mode");
+		f->p_blurred_mid = gs_effect_get_param_by_name(f->effect, "blurred_mid");
+		f->p_depth = gs_effect_get_param_by_name(f->effect, "depth");
+		f->p_focus = gs_effect_get_param_by_name(f->effect, "focus");
+		f->p_depth_on = gs_effect_get_param_by_name(f->effect, "depth_on");
 	}
 	f->tr_src = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
 	for (int i = 1; i < LEVELS; i++)
@@ -292,6 +308,8 @@ static void *ap_create(obs_data_t *settings, obs_source_t *source)
 	f->tr_ref[0] = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
 	f->tr_ref[1] = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
 	f->tr_blur = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
+	f->tr_blur_mid = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
+	f->tr_sharp = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
 	f->tr_cache = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
 	obs_leave_graphics();
 	if (!f->effect) {
@@ -303,12 +321,14 @@ static void *ap_create(obs_data_t *settings, obs_source_t *source)
 	bfree(effect_errors);
 
 	f->mask_cpu = bmalloc(MASK_CAP);
+	f->depth_cpu = bmalloc(DEPTH_CAP);
 	ap_update(f, settings);
 	f->cur = f->settings;
 	if (f->runtime_ok) {
-		struct ap_worker_cfg cfg = {(enum ap_engine_kind)f->cur.quality, f->data_dir, USE_GPU};
+		struct ap_worker_cfg cfg = {(enum ap_engine_kind)f->cur.quality, f->data_dir, USE_GPU, f->cur.depth};
 		f->worker = wk_start(&cfg);
 		f->worker_kind = f->cur.quality;
+		f->worker_depth = f->cur.depth;
 	}
 	return f;
 }
@@ -331,10 +351,13 @@ static void ap_destroy(void *data)
 	gs_texrender_destroy(f->tr_ref[0]);
 	gs_texrender_destroy(f->tr_ref[1]);
 	gs_texrender_destroy(f->tr_blur);
+	gs_texrender_destroy(f->tr_blur_mid);
+	gs_texrender_destroy(f->tr_sharp);
 	gs_texrender_destroy(f->tr_cache);
 	for (int i = 0; i < AP_STAGE_RING; i++)
 		gs_stagesurface_destroy(f->stage[i]);
 	gs_texture_destroy(f->mask_tex);
+	gs_texture_destroy(f->depth_tex);
 	obs_leave_graphics();
 
 	if (f->runtime_ok) {
@@ -343,6 +366,7 @@ static void ap_destroy(void *data)
 		eng_runtime_release();
 	}
 	bfree(f->mask_cpu);
+	bfree(f->depth_cpu);
 	plat_mutex_destroy(&f->worker_lock);
 	plat_mutex_destroy(&f->settings_lock);
 	bfree(f);
@@ -358,6 +382,7 @@ static void ap_defaults(obs_data_t *settings)
 	obs_data_set_default_int(settings, "offset", 0);
 	obs_data_set_default_int(settings, "stability", 50);
 	obs_data_set_default_bool(settings, "show_mask", false);
+	obs_data_set_default_bool(settings, "depth", true);
 }
 
 static bool mode_modified(obs_properties_t *props, obs_property_t *p, obs_data_t *settings)
@@ -383,6 +408,8 @@ static obs_properties_t *ap_properties(void *data)
 	p = obs_properties_add_list(props, "quality", T("Quality"), OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
 	obs_property_list_add_int(p, T("Quality.Fast"), 0);
 	obs_property_list_add_int(p, T("Quality.HQ"), 1);
+
+	obs_properties_add_bool(props, "depth", T("Depth"));
 
 	p = obs_properties_add_list(props, "aperture", T("Fstop"), OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
 	for (int i = 0; i < ap_fstop_count(); i++) {
@@ -435,8 +462,8 @@ static void ap_tick(void *data, float seconds)
 	plat_mutex_unlock(&f->settings_lock);
 	if (!f->runtime_ok)
 		return;
-	if (f->cur.quality != f->worker_kind)
-		swap_worker(f, f->cur.quality);
+	if (f->cur.quality != f->worker_kind || f->cur.depth != f->worker_depth)
+		swap_worker(f, f->cur.quality, f->cur.depth);
 
 	f->status_timer += seconds;
 	if (f->status_timer >= STATUS_LOG_INTERVAL && f->worker) {
@@ -478,7 +505,7 @@ static void ap_render(void *data, gs_effect_t *unused)
 
 	if (w != f->src_w || h != f->src_h) {
 		if (f->src_w)
-			swap_worker(f, f->worker_kind); /* new resolution: fresh recurrent state */
+			swap_worker(f, f->worker_kind, f->worker_depth); /* new resolution: fresh recurrent state */
 		f->src_w = w;
 		f->src_h = h;
 	}
@@ -515,26 +542,57 @@ static void ap_render(void *data, gs_effect_t *unused)
 	}
 	gs_texture_t *refined = gs_texrender_get_texture(f->tr_ref[f->ref_cur]);
 
-	gs_texture_t *bg = lvl[0];
+	/* depth: what stays sharp comes from distance to the subject; the mask only keeps the outline crisp */
+	uint32_t dw = 0, dh = 0;
+	float focus = f->focus;
+	if (f->cur.depth && wk_fetch_depth(f->worker, &f->depth_seq, f->depth_cpu, DEPTH_CAP, &dw, &dh, &focus)) {
+		if (!f->depth_tex)
+			f->depth_tex = gs_texture_create(dw, dh, GS_R8, 1, NULL, GS_DYNAMIC);
+		if (f->depth_tex) {
+			gs_texture_set_image(f->depth_tex, f->depth_cpu, dw, false);
+			f->focus = focus;
+			f->have_depth = true;
+		}
+	}
+	const bool depth_active = f->cur.depth && f->have_depth;
+	gs_texture_t *sharp = refined;
+	if (depth_active) {
+		gs_effect_set_texture(f->p_mask, refined);
+		gs_effect_set_texture(f->p_depth, f->depth_tex);
+		gs_effect_set_float(f->p_focus, f->focus);
+		gs_texture_t *t = run_pass(f, f->tr_sharp, f->mask_w, f->mask_h, "Sharpness");
+		if (t)
+			sharp = t;
+	}
+
+	gs_texture_t *bg = lvl[0], *bg_mid = lvl[0];
 	if (f->cur.mode == 0 && !f->cur.show_mask) {
 		const float radius_full = ap_blur_radius_px(ap_fstop(f->cur.aperture), h);
-		const int ds = ap_blur_downscale(radius_full);
-		const int li = ds == 16 ? 4 : (ds == 8 ? 3 : 2); /* level index = log2(ds) */
-		const float radius_work = radius_full / (float)ds;
-		gs_effect_set_texture(f->p_image, lvl[li]);
-		gs_effect_set_texture(f->p_mask, refined);
-		set_texel(f->p_texel, lw[li], lh[li]);
-		gs_effect_set_float(f->p_radius, radius_work);
-		gs_effect_set_float(f->p_taps, (float)ap_tap_count(radius_work));
-		gs_effect_set_float(f->p_highlight, (float)f->cur.bokeh / 100.0f);
-		gs_texture_t *b = run_pass(f, f->tr_blur, lw[li], lh[li], "LensBlur");
-		if (b)
-			bg = b;
+		const int nblur = depth_active ? 2 : 1;
+		for (int k = 0; k < nblur; k++) {
+			const float radius = k == 0 ? radius_full : radius_full / 3.0f;
+			const int ds = ap_blur_downscale(radius);
+			const int li = ds == 16 ? 4 : (ds == 8 ? 3 : 2); /* level index = log2(ds) */
+			const float radius_work = radius / (float)ds;
+			gs_effect_set_texture(f->p_image, lvl[li]);
+			gs_effect_set_texture(f->p_mask, sharp);
+			set_texel(f->p_texel, lw[li], lh[li]);
+			gs_effect_set_float(f->p_radius, radius_work);
+			gs_effect_set_float(f->p_taps, (float)ap_tap_count(radius_work));
+			gs_effect_set_float(f->p_highlight, (float)f->cur.bokeh / 100.0f);
+			gs_texture_t *b = run_pass(f, k == 0 ? f->tr_blur : f->tr_blur_mid, lw[li], lh[li], "LensBlur");
+			if (b && k == 0)
+				bg = bg_mid = b;
+			else if (b)
+				bg_mid = b;
+		}
 	}
 
 	gs_effect_set_texture(f->p_image, lvl[0]);
 	gs_effect_set_texture(f->p_blurred, bg);
-	gs_effect_set_texture(f->p_mask, refined);
+	gs_effect_set_texture(f->p_blurred_mid, bg_mid);
+	gs_effect_set_float(f->p_depth_on, depth_active ? 1.0f : 0.0f);
+	gs_effect_set_texture(f->p_mask, sharp);
 	set_texel(f->p_mask_texel, f->mask_w, f->mask_h);
 	gs_effect_set_float(f->p_softness, (float)f->cur.softness / 100.0f);
 	gs_effect_set_float(f->p_offset, (float)f->cur.offset / 10.0f);

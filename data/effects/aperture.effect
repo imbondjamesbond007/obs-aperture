@@ -7,7 +7,9 @@ uniform texture2d image;     // Downscale: source; LensBlur: working-res colour;
 uniform texture2d mask;      // LensBlur / Composite: refined person mask (red channel)
 uniform texture2d mask_new;  // MaskRefine: newest detector mask
 uniform texture2d mask_prev; // MaskRefine: previous refined mask
-uniform texture2d blurred;   // Composite: blurred background
+uniform texture2d blurred;   // Composite: blurred background (full aperture)
+uniform texture2d blurred_mid; // Composite (depth mode): background blurred at a third of the radius
+uniform texture2d depth;     // Sharpness: depth map, red channel, larger = nearer
 
 uniform float2 texel;        // size of one texel of `image` (Downscale, LensBlur)
 uniform float2 mask_texel;   // size of one texel of `mask` (Composite)
@@ -18,6 +20,8 @@ uniform float highlight;     // 0..1 bokeh highlight boost
 uniform float softness;      // 0..1 edge feather
 uniform float offset;        // -1..1 grow/shrink the cutout
 uniform float mode;          // 0 blur, 1 remove, 2 show mask
+uniform float focus;         // Sharpness: depth of the subject, 0..1
+uniform float depth_on;      // Composite: 1 = depth-aware blur, 0 = flat blur
 
 sampler_state linearClamp {
 	Filter   = Linear;
@@ -72,6 +76,19 @@ float4 PSMaskRefine(VertData v_in) : TARGET
 	return float4(m, m, m, 1.0);
 }
 
+// ---------------------------------------------------------------- Sharpness (depth mode)
+// R = person alpha, dropping mask pixels clearly behind the subject (keeps hands in front).
+// G = 1 - circle of confusion from the distance to the focus plane.
+float4 PSSharpness(VertData v_in) : TARGET
+{
+	float m = mask.Sample(linearClamp, v_in.uv).r;
+	float d = depth.Sample(linearClamp, v_in.uv).r;
+	float behind = max(0.0, focus - d);
+	float r = m * (1.0 - Smooth(0.15, 0.30, behind));
+	float coc = saturate((abs(d - focus) - 0.05) / (0.40 - 0.05));
+	return float4(r, 1.0 - coc, 0.0, 1.0);
+}
+
 // ---------------------------------------------------------------- LensBlur
 // Normalized golden-angle (Vogel) spiral disc blur of the background only:
 // person pixels get zero weight, so they never smear into the background.
@@ -87,7 +104,8 @@ float4 PSLensBlur(VertData v_in) : TARGET
 		float th = fi * 2.39996323;
 		float2 uv = v_in.uv + float2(cos(th), sin(th)) * r * texel;
 		float3 c = image.SampleLevel(linearClamp, uv, 0.0).rgb;
-		float m = mask.SampleLevel(linearClamp, uv, 0.0).r;
+		float2 mg = mask.SampleLevel(linearClamp, uv, 0.0).rg;
+		float m = max(mg.x, mg.y); // flat mode: r == g; depth mode: sharpness
 		float hl = max(0.0, Luma(c) - 0.7);
 		float w = (1.0 - m) * (1.0 + highlight * 60.0 * hl * hl);
 		acc += c * w;
@@ -101,15 +119,15 @@ float4 PSLensBlur(VertData v_in) : TARGET
 // ---------------------------------------------------------------- Composite
 // Joint-bilateral upsample of the low-res mask guided by the full-res picture,
 // then feather, then blur / remove / show-mask.
-float UpsampleMask(float2 uv)
+float2 UpsampleMask(float2 uv)
 {
 	float lc = Luma(image.Sample(linearClamp, uv).rgb);
-	float acc = 0.0;
+	float2 acc = float2(0.0, 0.0);
 	float wsum = 0.0;
 	for (int y = -1; y <= 1; y++) {
 		for (int x = -1; x <= 1; x++) {
 			float2 suv = uv + float2(float(x), float(y)) * mask_texel;
-			float m = mask.SampleLevel(linearClamp, suv, 0.0).r;
+			float2 m = mask.SampleLevel(linearClamp, suv, 0.0).rg;
 			float ls = Luma(image.SampleLevel(linearClamp, suv, 0.0).rgb);
 			float d = lc - ls;
 			float spatial = (x == 0 && y == 0) ? 1.0 : ((x == 0 || y == 0) ? 0.6 : 0.36);
@@ -124,16 +142,24 @@ float UpsampleMask(float2 uv)
 float4 PSComposite(VertData v_in) : TARGET
 {
 	float4 src = image.Sample(linearClamp, v_in.uv);
-	float a = saturate(UpsampleMask(v_in.uv) + offset * 0.15);
+	float2 up = UpsampleMask(v_in.uv);
+	float a = saturate(up.x + offset * 0.15);
 	float width = 0.02 + 0.33 * softness;
 	a = Smooth(0.5 - width, 0.5 + width, a);
+	float s = depth_on > 0.5 ? max(a, up.y) : a; // what stays sharp
 
 	if (mode > 1.5)
-		return float4(a, a, a, 1.0);
+		return float4(s, s, s, 1.0);
 	if (mode > 0.5)
 		return float4(src.rgb * a, src.a * a); // premultiplied
-	float3 bg = blurred.Sample(linearClamp, v_in.uv).rgb;
-	return float4(lerp(bg, src.rgb, a), src.a);
+	float3 full = blurred.Sample(linearClamp, v_in.uv).rgb;
+	if (depth_on < 0.5)
+		return float4(lerp(full, src.rgb, a), src.a);
+	float3 mid = blurred_mid.Sample(linearClamp, v_in.uv).rgb;
+	float b = 1.0 - s;
+	float3 c = b < (1.0 / 3.0) ? lerp(src.rgb, mid, saturate(b * 3.0))
+				   : lerp(mid, full, saturate((b - 1.0 / 3.0) * 1.5));
+	return float4(c, src.a);
 }
 
 technique Downscale
@@ -151,6 +177,15 @@ technique MaskRefine
 	{
 		vertex_shader = VSDefault(v_in);
 		pixel_shader  = PSMaskRefine(v_in);
+	}
+}
+
+technique Sharpness
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSSharpness(v_in);
 	}
 }
 

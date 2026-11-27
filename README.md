@@ -21,6 +21,7 @@ tools/fetch-deps.sh /path/to/models
 | File | Source | License |
 |---|---|---|
 | `mediapipe.onnx` (+ `.license`) | MediaPipe Selfie Segmentation (landscape), as packaged in [obs-backgroundremoval 1.5.0](https://github.com/royshil/obs-backgroundremoval/releases/tag/1.5.0) | Apache-2.0 |
+| `tcmonodepth_tcsmallnet_192x320.onnx` (+ `.license`) | TCMonoDepth small net, as packaged in obs-backgroundremoval 1.5.0 | MIT |
 | `rvm_mobilenetv3_fp16.onnx`, `rvm_mobilenetv3_fp32.onnx`, `LICENSE-RVM` | [Robust Video Matting v1.0.0](https://github.com/PeterL1n/RobustVideoMatting/releases/tag/v1.0.0) | GPL-3.0 |
 
 ## License

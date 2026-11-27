@@ -11,6 +11,10 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 GOLDEN = 2.39996323  # golden angle in radians
 HIGHLIGHT_GAIN = 60.0
 HIGHLIGHT_KNEE = 0.7
+DEPTH_DEAD_ZONE = 0.05   # depth difference that stays perfectly sharp
+DEPTH_FULL_BLUR = 0.40   # depth difference that gets the full aperture blur
+DEPTH_BEHIND_START = 0.15  # mask pixels this far behind the subject start to be dropped
+DEPTH_BEHIND_END = 0.30
 
 
 def luma(rgb):
@@ -74,6 +78,26 @@ def composite(src, blurred, alpha, softness, offset, mode):
     return np.concatenate([np.repeat(a, 3, axis=2), one], axis=2)
 
 
+def sharpness(mask, depth, focus):
+    """Depth mode. Returns (R, G): R = person alpha, dropping pixels clearly behind the subject;
+    G = 1 - circle of confusion from the distance to the focus plane. depth: larger = nearer."""
+    behind = np.maximum(0.0, focus - depth)
+    r = mask * (1.0 - smoothstep(DEPTH_BEHIND_START, DEPTH_BEHIND_END, behind))
+    coc = np.clip((np.abs(depth - focus) - DEPTH_DEAD_ZONE) / (DEPTH_FULL_BLUR - DEPTH_DEAD_ZONE), 0.0, 1.0)
+    return r, 1.0 - coc
+
+
+def composite_depth(src, mid, full, r, g, softness, offset):
+    """Depth mode blur: sharp -> medium blur -> full blur by b = 1 - max(feathered R, G)."""
+    a = np.clip(r + offset * 0.15, 0.0, 1.0)
+    width = 0.02 + 0.33 * softness
+    a = smoothstep(0.5 - width, 0.5 + width, a)
+    b = (1.0 - np.maximum(a, g))[..., None]
+    near = src + (mid - src) * np.clip(b * 3.0, 0.0, 1.0)
+    far = mid + (full - mid) * np.clip((b - 1.0 / 3.0) * 1.5, 0.0, 1.0)
+    return np.where(b < 1.0 / 3.0, near, far)
+
+
 # ------------------------------------------------------------------ tests
 
 def make_scene(h=160, w=240, r=40):
@@ -127,6 +151,34 @@ def test_dense_taps_remove_stipple():
     s_old = float(luma(old)[20:-20, 20:-20].std())
     s_new = float(luma(new)[10:-10, 10:-10].std())
     assert s_new < 0.6 * s_old, f"residual texture {s_new:.4f} vs old {s_old:.4f}"
+
+
+def test_depth_sharpness_cases():
+    focus = 0.8
+    one = np.ones(1, np.float32)
+    r, g = sharpness(one, np.array([0.8], np.float32), focus)          # me, in focus
+    assert r[0] > 0.99 and g[0] > 0.99
+    r, g = sharpness(one, np.array([0.4], np.float32), focus)          # in the mask but 0.4 behind (chair glitch)
+    assert r[0] < 0.01 and g[0] < 0.01
+    r, g = sharpness(np.zeros(1, np.float32), np.array([0.2], np.float32), focus)  # wall 0.6 behind
+    assert g[0] < 0.01
+    r, g = sharpness(np.zeros(1, np.float32), np.array([0.7], np.float32), focus)  # chair 0.1 behind
+    assert 0.05 < 1 - g[0] < 0.6
+    r, g = sharpness(one, np.array([1.0], np.float32), 0.7)            # hand 0.3 in front, in the mask
+    assert r[0] > 0.99
+
+
+def test_depth_composite_blends_levels():
+    src = np.zeros((1, 3, 3), np.float32); mid = np.full((1, 3, 3), 0.5, np.float32); full = np.ones((1, 3, 3), np.float32)
+    r = np.zeros((1, 3), np.float32)
+    g = np.array([[1.0, 0.85, 0.0]], np.float32)  # sharp, slightly soft, far
+    out = composite_depth(src, mid, full, r, g, softness=0.3, offset=0.0)
+    assert out[0, 0, 0] < 1e-5                    # in focus: the sharp picture
+    assert 0.1 < out[0, 1, 0] < 0.5               # slightly behind: between sharp and medium
+    assert out[0, 2, 0] > 0.999                   # far: full blur
+    rp = np.array([[0.0, 1.0, 0.0]], np.float32)  # the person keeps their own crisp outline
+    out = composite_depth(src, mid, full, rp, np.zeros((1, 3), np.float32), softness=0.3, offset=0.0)
+    assert out[0, 1, 0] < 1e-5
 
 
 def test_composite_keeps_person():
