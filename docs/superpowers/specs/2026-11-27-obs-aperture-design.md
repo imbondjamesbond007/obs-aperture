@@ -159,3 +159,28 @@ No obs-frontend-api, no Qt. The output DLL may import only `obs.dll`, `KERNEL32.
 
 Shader specifics, tap counts and thresholds, K and highlight curve tuning, mask refine filter details, code structure,
 log wording.
+
+## 9. Addendum (2026-11-27): depth-aware blur
+
+**Why:** on the first on-PC test the Fast mask kept the chair behind the user sharp. The user asked for depth-based
+blur instead of pure masking.
+
+**Decision (user):** *Depth + edge mask.* Depth sets how blurry each part of the picture is; the person cutout only keeps
+the subject's own outline crisp. A chair directly behind the shoulders still ends up only slightly soft (as with a real
+lens); the user accepted this.
+
+**Approaches considered:** depth + edge mask (chosen); depth only (soft subject edges); no depth (High Quality already
+drops the chair from the cutout, but the falloff stays flat).
+
+**Design:**
+- Model: TCMonoDepth small net (`tcmonodepth_tcsmallnet_192x320.onnx`, MIT, 0.8 MB, temporally consistent), input NCHW
+  float RGB in [0, 255] at 320×192, output relative inverse depth `[1,1,192,320]` (larger = nearer). Runs in the same
+  worker after the person model, on the same device (CPU for Fast, DirectML for High Quality).
+- Worker: resizes the detector frame to 320×192 on the CPU, runs depth, normalizes with a temporally smoothed min/max
+  range, computes the focus depth = mean depth under the person mask (smoothed over time), publishes depth + focus
+  next to the mask. If the depth model fails, depth is switched off with a status note; the flat blur continues.
+- Shader: a `Sharpness` pass at mask resolution outputs R = person alpha gated by depth (pixels clearly *behind* the
+  focus plane are dropped from the person, hands in front are kept) and G = 1 − circle-of-confusion from
+  |depth − focus| (dead zone 0.05, full blur at 0.40). Lens blur weights samples by 1 − max(R, G). Composite blends
+  sharp → medium blur (R/3) → full blur (R) by 1 − max(feathered R, G). Remove mode uses R.
+- Setting: **Depth-aware blur** (`depth`, default on). Off = the previous flat blur.

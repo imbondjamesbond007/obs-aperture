@@ -166,3 +166,33 @@
 - [ ] **Step 4:** Visual checks per spec §6; switch to High Quality; status shows `High Quality (GPU) · <ms>` or a fallback message.
 - [ ] **Step 5:** Stress checklist per spec §6 (including unplug/replug and second canvas). Zero crashes; budgets per spec §7 from the status line.
 - [ ] **Step 6:** Commit, tag `v0.1.0`, push.
+
+---
+
+## Addendum: depth-aware blur (spec §9)
+
+### Task 10: Depth pre/post-processing and focus
+
+**Files:** Modify `src/prepost.h`, `src/prepost.c`; Test `tests/test_prepost.c`
+
+**Interfaces:**
+- Produces: `void pp_resize_rgba_bilinear(const uint8_t *src, uint32_t sw, uint32_t sh, uint32_t sstride, uint8_t *dst, uint32_t dw, uint32_t dh)` (dst stride dw*4); `void pp_rgba_to_nchw_f32_255(const uint8_t *rgba, uint32_t stride, uint32_t w, uint32_t h, float *out)`; `void pp_minmax(const float *v, uint32_t n, float *lo, float *hi)`; `void pp_depth_to_u8(const float *v, uint32_t n, float lo, float hi, uint8_t *out)`; `float pp_focus_depth(const uint8_t *depth, uint32_t dw, uint32_t dh, const uint8_t *mask, uint32_t mw, uint32_t mh, float fallback)` (mean depth/255 where the mask, sampled nearest at the depth pixel's position, is ≥ 128; fallback if none).
+
+- [ ] Tests: `test_resize` (2×2 → 1×1 averages; 1×1 → 2×2 copies; same size identity), `test_nchw_255` (red pixel → 255 in R plane), `test_depth_u8` (lo..hi maps to 0..255, clamped), `test_focus` (left half mask on, depth 200 there and 50 elsewhere → 200/255; empty mask → fallback).
+
+### Task 11: Depth engine and worker integration
+
+**Files:** Modify `src/engine.h`, `src/engine.c`, `src/worker.h`, `src/worker.c`; Test `tests/test_engine.c`, `tests/test_worker.c`
+
+**Interfaces:**
+- Produces: `AP_ENGINE_DEPTH = 2` (`eng_input_size` 320×192, model `tcmonodepth_tcsmallnet_192x320.onnx`, raw float output via `bool eng_run_depth(struct ap_engine*, const uint8_t *rgba, uint32_t stride, float *depth_out, char *err, size_t)`); `struct ap_worker_cfg` gains `bool depth`; `bool wk_fetch_depth(struct ap_worker*, uint64_t *seq, uint8_t *dst, uint32_t cap, uint32_t *w, uint32_t *h, float *focus)`; mailbox gains `float aux` via `mb_publish_aux` / `mb_try_fetch_aux`.
+
+- [ ] Tests: `test_engine_depth_astronaut` (mean depth inside the reference person mask > mean outside + 0.1); `test_worker_depth_published` (depth 320×192 and a focus in (0,1] arrive after a submit); `test_worker_depth_bad_model_keeps_mask` (missing depth model: masks still arrive, status contains `depth off`); `test_worker_depth_disabled` (cfg.depth false → no depth ever published).
+
+### Task 12: Depth shaders and filter wiring
+
+**Files:** Modify `data/effects/aperture.effect`, `tests/ref_lens.py`, `src/aperture-filter.c`, `data/locale/en-US.ini`
+
+- [ ] Reference tests (numpy) for `sharpness()` and the depth composite: in-mask at focus → sharp; in-mask but 0.4 behind focus → not person; wall 0.6 behind → fully blurred; object 0.1 behind → partly blurred (0.05 < b < 0.6); hand 0.3 in front inside mask → kept sharp.
+- [ ] Port to HLSL (`Sharpness` technique; LensBlur uses `max(mask.r, mask.g)`; Composite gains `blurred_mid`, `depth_on`).
+- [ ] Filter: `depth` setting (default true, restarts the worker), depth texture upload, Sharpness pass, medium blur pass, composite uniforms. Build + import check.
