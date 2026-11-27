@@ -29,17 +29,24 @@ float ap_blur_radius_px(float fstop, uint32_t frame_h)
 	return APERTURE_K * (2.0f / fstop) * (float)frame_h;
 }
 
+/* Largest blur radius, in working pixels, that the spiral taps still cover densely. */
+#define MAX_WORK_RADIUS 12.0f
+
 int ap_blur_downscale(float radius_full_px)
 {
-	return radius_full_px / 4.0f > 48.0f ? 8 : 4;
+	for (int d = 4; d < 16; d *= 2)
+		if (radius_full_px / (float)d <= MAX_WORK_RADIUS)
+			return d;
+	return 16;
 }
 
 int ap_tap_count(float radius_work_px)
 {
-	long taps = lroundf(radius_work_px * 2.0f);
-	if (taps < 24)
-		taps = 24;
-	if (taps > 96)
-		taps = 96;
+	/* about one tap per 3 square pixels of the disc */
+	long taps = lroundf(3.14159265f * radius_work_px * radius_work_px / 3.0f);
+	if (taps < 32)
+		taps = 32;
+	if (taps > 128)
+		taps = 128;
 	return (int)taps;
 }

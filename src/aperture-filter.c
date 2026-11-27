@@ -16,7 +16,7 @@
 #include <util/platform.h>
 
 #define T(s) obs_module_text(s)
-#define LEVELS 4
+#define LEVELS 5 /* full, 1/2, 1/4, 1/8, 1/16 */
 #define MASK_CAP (640u * 360u)
 #define STATUS_LOG_INTERVAL 5.0f
 
@@ -519,7 +519,7 @@ static void ap_render(void *data, gs_effect_t *unused)
 	if (f->cur.mode == 0 && !f->cur.show_mask) {
 		const float radius_full = ap_blur_radius_px(ap_fstop(f->cur.aperture), h);
 		const int ds = ap_blur_downscale(radius_full);
-		const int li = ds == 8 ? 3 : 2;
+		const int li = ds == 16 ? 4 : (ds == 8 ? 3 : 2); /* level index = log2(ds) */
 		const float radius_work = radius_full / (float)ds;
 		gs_effect_set_texture(f->p_image, lvl[li]);
 		gs_effect_set_texture(f->p_mask, refined);

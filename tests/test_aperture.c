@@ -20,15 +20,21 @@ static void test_radius(void)
 
 static void test_downscale(void)
 {
-	CHECK(ap_blur_downscale(64.8f) == 4);
-	CHECK(ap_blur_downscale(200.0f) == 8);
+	/* blur where the disc is at most 12 working pixels wide, so the taps cover it densely */
+	CHECK(ap_blur_downscale(8.1f) == 4);   /* f/16 at 2160p */
+	CHECK(ap_blur_downscale(40.0f) == 4);
+	CHECK(ap_blur_downscale(64.8f) == 8);  /* f/2 at 2160p */
+	CHECK(ap_blur_downscale(108.0f) == 16); /* f/1.2 at 2160p */
+	CHECK(ap_blur_downscale(400.0f) == 16); /* capped */
 }
 
 static void test_taps(void)
 {
-	CHECK(ap_tap_count(2.0f) == 24);
-	CHECK(ap_tap_count(20.0f) == 40);
-	CHECK(ap_tap_count(100.0f) == 96);
+	/* about one tap per 3 square pixels of the disc, 32..128 */
+	CHECK(ap_tap_count(2.0f) == 32);
+	CHECK(ap_tap_count(6.0f) == 38);
+	CHECK(ap_tap_count(8.1f) == 69);
+	CHECK(ap_tap_count(12.0f) == 128);
 }
 
 int main(void)

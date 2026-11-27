@@ -13,7 +13,7 @@ uniform float2 texel;        // size of one texel of `image` (Downscale, LensBlu
 uniform float2 mask_texel;   // size of one texel of `mask` (Composite)
 uniform float stability;     // 0..1
 uniform float radius;        // blur radius in working-res pixels
-uniform float taps;          // number of spiral taps (24..96)
+uniform float taps;          // number of spiral taps (32..128)
 uniform float highlight;     // 0..1 bokeh highlight boost
 uniform float softness;      // 0..1 edge feather
 uniform float offset;        // -1..1 grow/shrink the cutout
@@ -79,7 +79,7 @@ float4 PSLensBlur(VertData v_in) : TARGET
 {
 	float3 acc = float3(0.0, 0.0, 0.0);
 	float wsum = 0.0;
-	for (int i = 0; i < 96; i++) {
+	for (int i = 0; i < 128; i++) {
 		if (float(i) >= taps)
 			break;
 		float fi = float(i);

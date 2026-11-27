@@ -8,7 +8,7 @@ int ap_fstop_count(void);
 float ap_fstop(int index);
 /* Blur disc radius in full-resolution pixels: 0.03 * (2.0 / N) * frame_h. */
 float ap_blur_radius_px(float fstop, uint32_t frame_h);
-/* Working-resolution divisor for the blur pass: 4, or 8 for very large radii. */
+/* Working-resolution divisor for the blur pass (4, 8 or 16): the smallest that keeps the radius <= 12 px. */
 int ap_blur_downscale(float radius_full_px);
-/* Number of spiral taps for a radius at working resolution (24..96). */
+/* Number of spiral taps for a radius at working resolution (32..128). */
 int ap_tap_count(float radius_work_px);

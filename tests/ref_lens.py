@@ -117,6 +117,18 @@ def test_highlights_get_brighter():
     assert luma(boosted)[50, 50] > luma(plain)[50, 50] + 0.1
 
 
+def test_dense_taps_remove_stipple():
+    """Same lens (f/2 at 2160p): old params r=16.2 px / 32 taps at 1/4 res vs new r=8.1 px / 69 taps at 1/8 res."""
+    rng = np.random.default_rng(1)
+    noise = np.repeat(rng.random((120, 160, 1)).astype(np.float32), 3, axis=2)  # busy wallpaper
+    old = lens_blur(noise, np.zeros((120, 160), np.float32), radius=16.2, taps=32, highlight=0.0)
+    half = noise.reshape(60, 2, 80, 2, 3).mean(axis=(1, 3))
+    new = lens_blur(half, np.zeros((60, 80), np.float32), radius=8.1, taps=69, highlight=0.0)
+    s_old = float(luma(old)[20:-20, 20:-20].std())
+    s_new = float(luma(new)[10:-10, 10:-10].std())
+    assert s_new < 0.6 * s_old, f"residual texture {s_new:.4f} vs old {s_old:.4f}"
+
+
 def test_composite_keeps_person():
     color, mask, _ = make_scene()
     blurred = np.zeros_like(color)
