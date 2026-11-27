@@ -25,16 +25,17 @@ Measured on a Ryzen 7 7800X3D + Radeon RX 9070 XT with a 4K/30 webcam on a 1440p
 
 ## Installing
 
-Copy the contents of `obs-aperture-<version>-windows-x64` (from `tools/package.sh`) into your OBS folder, so that
-`obs-plugins/64bit/obs-aperture.dll` and `data/obs-plugins/obs-aperture/` land next to OBS's own plugins. Close OBS first.
+Download `obs-aperture-<version>-windows-x64.zip` from [Releases](https://github.com/riteshnaik007/obs-aperture/releases),
+close OBS, and copy its `obs-plugins` and `data` folders into your OBS folder (merging with the existing ones), so that
+`obs-plugins/64bit/obs-aperture.dll` and `data/obs-plugins/obs-aperture/` sit next to OBS's own plugins.
 
 ## Building
 
 Requirements: Linux, Python 3 with `ziglang`, `onnx`, `onnxruntime`, `numpy`, `scikit-image`, `zstandard`, `pefile`.
 
 ```sh
-# models: download into one folder first (see "Models" below)
-tools/fetch-deps.sh /path/to/models
+tools/fetch-models.sh models      # official model releases, checksum-verified
+tools/fetch-deps.sh models
 ./build.sh                       # build/obs-aperture.dll
 ./build.sh native && for t in build/native/test_*; do $t; done   # unit tests
 ```
