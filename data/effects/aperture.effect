@@ -1,6 +1,6 @@
-// Aperture for OBS - lens blur and background removal passes.
+// Aperture for OBS - lens blur, background removal and film look passes.
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Mirrors tests/ref_lens.py (keep the two in sync).
+// Mirrors tests/ref_lens.py and tests/ref_film.py (keep them in sync).
 
 uniform float4x4 ViewProj;
 uniform texture2d image;     // Downscale: source; LensBlur: working-res colour; Composite: full-res source
@@ -10,6 +10,13 @@ uniform texture2d mask_prev; // MaskRefine: previous refined mask
 uniform texture2d blurred;   // Composite: blurred background (full aperture)
 uniform texture2d blurred_mid; // Composite (depth mode): background blurred at a third of the radius
 uniform texture2d depth;     // Sharpness: depth map, red channel, larger = nearer
+uniform texture2d glow_p;    // Composite (film): 1/4-res prefilter, a = halation weight before blurring
+uniform texture2d glow_s;    // Composite (film): bloom, small radius (rgb, linear light)
+uniform texture2d glow_h;    // Composite (film): halation weight blurred (a)
+uniform texture2d glow_m;    // Composite (film): bloom, mid radius (rgb)
+uniform texture2d glow_w;    // Composite (film): bloom, wide radius (rgb)
+uniform texture2d wrap_tex;  // Composite (film): light wrap, room colour (linear) * room weight, a = room weight
+uniform texture3d film_lut_tex; // Composite (film): the user's own 3D LUT (RGBA32F)
 
 uniform float2 texel;        // size of one texel of `image` (Downscale, LensBlur)
 uniform float2 mask_texel;   // size of one texel of `mask` (Composite)
@@ -24,11 +31,40 @@ uniform float focus;         // Sharpness: depth of the subject, 0..1
 uniform float depth_on;      // Composite: 1 = depth-aware blur, 0 = flat blur
 uniform float matte;         // Composite: 1 = the mask is a true alpha matte (High Quality), keep its partial alpha
 uniform float gate;          // Sharpness: 1 = drop mask pixels far behind the subject (Fast model only)
+uniform float bloom_thr;     // GlowPrefilter: linear luminance where bloom starts
+uniform float hal_thr;       // GlowPrefilter: linear luminance where halation starts
+uniform float2 blur_dir;     // GlowBlur: (1,0) across or (0,1) down
+uniform float sigma;         // GlowBlur: Gaussian sigma in texels (<= 4.5)
+uniform float film_on;       // Composite: 1 = film look on the room
+uniform float3 film_wb;      // Composite (film): white balance multiplier
+uniform float3 film_shadow;  // Composite (film): warm tint added to the shadows
+uniform float3 film_black;   // Composite (film): lifted black point
+uniform float film_sat;      // Composite (film): saturation
+uniform float film_white;    // Composite (film): white point
+uniform float film_vignette; // Composite (film): corner darkening
+uniform float film_grain;    // Composite (film): grain amplitude
+uniform float grain_cell;    // Composite (film): grain lattice spacing in pixels
+uniform float film_seed;     // Composite (film): grain pattern for this video frame
+uniform float film_bloom;    // Composite (film): bloom strength
+uniform float film_halation; // Composite (film): halation strength
+uniform float3 film_hi;     // Composite (film): tint added to the highlights
+uniform float film_contrast; // Composite (film): contrast around mid grey
+uniform float3 film_tint;   // Composite (film): colour multiplier after saturation (sepia)
+uniform float film_rolloff; // Composite (film): 0..1 highlight roll-off weight
+uniform float film_lut;     // Composite (film): own-LUT strength, 0 = no LUT
+uniform float3 lut_min;     // Composite (film): LUT input domain
+uniform float3 lut_max;
+uniform float lut_n;        // Composite (film): LUT grid points per axis
+uniform float film_wrap;    // Composite (film): light-wrap strength, 0 = off
+uniform float film_mix;     // Composite (film): 0..1 fade between no film and film
+uniform float film_subject; // Composite (film): Film on you, 0..1 (colour, fade, grain, vignette; no glow)
+uniform float2 frame_size;   // Composite (film): output size in pixels
 
 sampler_state linearClamp {
 	Filter   = Linear;
 	AddressU = Clamp;
 	AddressV = Clamp;
+	AddressW = Clamp;
 };
 
 struct VertData {
@@ -53,6 +89,18 @@ float Smooth(float e0, float e1, float x)
 {
 	float t = saturate((x - e0) / (e1 - e0));
 	return t * t * (3.0 - 2.0 * t);
+}
+
+float3 SrgbToLin(float3 c)
+{
+	c = max(c, 0.0);
+	return lerp(pow((c + 0.055) / 1.055, 2.4), c / 12.92, step(c, 0.04045));
+}
+
+float3 LinToSrgb(float3 l)
+{
+	l = max(l, 0.0);
+	return lerp(1.055 * pow(l, 1.0 / 2.4) - 0.055, l * 12.92, step(l, 0.0031308));
 }
 
 // ---------------------------------------------------------------- Downscale
@@ -119,6 +167,137 @@ float4 PSLensBlur(VertData v_in) : TARGET
 	return float4(outc, 1.0);
 }
 
+// ---------------------------------------------------------------- GlowPrefilter (film)
+// At 1/4 res: bright room colour in linear light (rgb) and the halation weight (a). Luminance is taken after
+// removing the person, so the person never glows.
+float4 PSGlowPrefilter(VertData v_in) : TARGET
+{
+	float3 lin = SrgbToLin(image.Sample(linearClamp, v_in.uv).rgb);
+	float m = mask.Sample(linearClamp, v_in.uv).r;
+	float l = Luma(lin) * (1.0 - m);
+	float bw = max(0.0, (l - bloom_thr) / (1.0 - bloom_thr));
+	float hw = saturate((l - hal_thr) / (1.0 - hal_thr));
+	return float4(lin * bw, hw);
+}
+
+// ---------------------------------------------------------------- WrapPrefilter (film, 1/4 res)
+// Room colour in linear light weighted by how much room there is: blurred, it is the light around the person.
+float4 PSWrapPrefilter(VertData v_in) : TARGET
+{
+	float3 lin = SrgbToLin(image.Sample(linearClamp, v_in.uv).rgb);
+	float r = 1.0 - Smooth(0.25, 0.75, mask.Sample(linearClamp, v_in.uv).r); // a soft (Fast) interior is not room
+	return float4(lin * r, r);
+}
+
+// ---------------------------------------------------------------- GlowBlur (film)
+// One direction of a separable Gaussian, +-min(13, ceil(3 sigma)) taps at texel centres, clamp to edge.
+float4 PSGlowBlur(VertData v_in) : TARGET
+{
+	float n = clamp(ceil(3.0 * sigma), 1.0, 13.0);
+	float4 acc = float4(0.0, 0.0, 0.0, 0.0);
+	float wsum = 0.0;
+	for (int i = -13; i <= 13; i++) {
+		float fi = float(i);
+		if (abs(fi) <= n) {
+			float w = exp(-(fi * fi) / (2.0 * sigma * sigma));
+			acc += image.SampleLevel(linearClamp, v_in.uv + blur_dir * texel * fi, 0.0) * w;
+			wsum += w;
+		}
+	}
+	return acc / wsum;
+}
+
+// ---------------------------------------------------------------- Film look (room only)
+// 'Hash without Sine' (Dave Hoskins): float-only, same in tests/ref_film.py.
+float3 Hash33(float3 p3)
+{
+	p3 = frac(p3 * float3(0.1031, 0.1030, 0.0973));
+	p3 += dot(p3, p3.yxz + 33.33);
+	return frac((p3.xxy + p3.yxx) * p3.zyx);
+}
+
+// Independent N(0,1) values at a grain lattice point: x = luminance, yzw = colour.
+float4 LatticeGauss(float2 ij)
+{
+	float3 p = float3(ij, film_seed);
+	float3 u1 = Hash33(p);
+	float3 u2 = Hash33(p + float3(17.0, 59.0, 113.0));
+	float r1 = sqrt(-2.0 * log(max(u1.x, 0.000001)));
+	float r2 = sqrt(-2.0 * log(max(u1.z, 0.000001)));
+	float r3 = sqrt(-2.0 * log(max(u2.y, 0.000001)));
+	float tau = 6.28318531;
+	return float4(r1 * cos(tau * u1.y), r2 * cos(tau * u2.x), r2 * sin(tau * u2.x), r3 * cos(tau * u2.z));
+}
+
+// Soft grain: lattice values every grain_cell px, bilinear between them, renormalised to unit deviation.
+float4 Grain(float2 px)
+{
+	float2 q = px / grain_cell;
+	float2 i = floor(q);
+	float2 f = q - i;
+	float4 g = LatticeGauss(i) * ((1.0 - f.x) * (1.0 - f.y))
+		 + LatticeGauss(i + float2(1.0, 0.0)) * (f.x * (1.0 - f.y))
+		 + LatticeGauss(i + float2(0.0, 1.0)) * ((1.0 - f.x) * f.y)
+		 + LatticeGauss(i + float2(1.0, 1.0)) * (f.x * f.y);
+	float norm = sqrt(((1.0 - f.x) * (1.0 - f.x) + f.x * f.x) * ((1.0 - f.y) * (1.0 - f.y) + f.y * f.y));
+	return g / norm;
+}
+
+// Highlight roll-off on linear light: tanh shoulder above the knee on the brightest channel, then ease toward cream.
+float3 RollOff(float3 lin)
+{
+	float m = max(lin.r, max(lin.g, lin.b));
+	float m2 = m < 0.62 ? m : 0.62 + 0.38 * tanh(min((m - 0.62) / 0.38, 10.0));
+	float3 o = lin * (m2 / max(m, 0.000001));
+	float t = saturate((m2 - 0.6) / 0.4);
+	float3 cream = float3(1.0, 0.80, 0.55);
+	return lerp(o, Luma(o) * (cream / Luma(cream)), t * t * 0.3);
+}
+
+// The user's 3D LUT on an sRGB value: trilinear between grid points (texel centres).
+float3 ApplyLut(float3 c)
+{
+	float3 x = saturate((c - lut_min) / (lut_max - lut_min));
+	float3 uvw = x * ((lut_n - 1.0) / lut_n) + 0.5 / lut_n;
+	return film_lut_tex.SampleLevel(linearClamp, uvw, 0.0).rgb;
+}
+
+// room = 1: the room (glow, halation, roll-off); room = 0: the person (Film on you), never glowed on.
+float3 FilmRoom(float3 c, float2 uv, float room)
+{
+	float3 lin = SrgbToLin(c);
+	// SampleLevel (no implicit derivatives) so the compiler can really skip this when film_on is 0
+	if (room > 0.5 && film_bloom + film_halation > 0.0) {
+		float3 bloom = 0.45 * glow_s.SampleLevel(linearClamp, uv, 0.0).rgb
+			     + 0.35 * glow_m.SampleLevel(linearClamp, uv, 0.0).rgb
+			     + 0.20 * glow_w.SampleLevel(linearClamp, uv, 0.0).rgb;
+		float fringe = max(0.0, glow_h.SampleLevel(linearClamp, uv, 0.0).a - 0.6 * glow_p.SampleLevel(linearClamp, uv, 0.0).a);
+		lin += film_bloom * bloom + film_halation * fringe * float3(1.0, 0.20, 0.05);
+	}
+	if (room > 0.5 && film_rolloff > 0.0)
+		lin = lerp(lin, RollOff(lin), film_rolloff);
+	float3 o = LinToSrgb(lin);
+	if (film_lut > 0.0)
+		o = lerp(o, ApplyLut(o), film_lut);
+	o *= film_wb;
+	float l = Luma(o);
+	o += pow(saturate(1.0 - l / 0.45), 1.5) * film_shadow + saturate((l - 0.45) / 0.55) * film_hi;
+	l = Luma(o);
+	o = saturate(l + (o - l) * film_sat);
+	o = saturate(0.5 + (o - 0.5) * film_contrast);
+	o = saturate(o * film_tint);
+	o = film_black + (film_white - film_black) * o;
+	float r = length((uv - 0.5) * 2.0) / 1.41421356;
+	o *= 1.0 - film_vignette * pow(r, 2.2);
+	if (film_grain > 0.0) {
+		float4 g = Grain(uv * frame_size);
+		float gl = Luma(saturate(o));
+		// colour grain fades out toward black & white
+		o += film_grain * (0.35 + 1.6 * gl * (1.0 - gl)) * (g.x + 0.25 * saturate(2.0 * film_sat) * g.yzw);
+	}
+	return saturate(o);
+}
+
 // ---------------------------------------------------------------- Composite
 // Joint-bilateral upsample of the low-res mask guided by the full-res picture,
 // then feather, then blur / remove / show-mask.
@@ -153,17 +332,37 @@ float4 PSComposite(VertData v_in) : TARGET
 	}
 	float s = depth_on > 0.5 ? max(a, up.y) : a; // what stays sharp
 
-	if (mode > 1.5)
+	if (mode > 1.5 && mode < 2.5) // show mask
 		return float4(s, s, s, 1.0);
-	if (mode > 0.5)
+	if (mode > 0.5 && mode < 1.5) // remove background
 		return float4(src.rgb * a, src.a * a); // premultiplied
-	float3 full = blurred.Sample(linearClamp, v_in.uv).rgb;
-	if (depth_on < 0.5)
-		return float4(lerp(full, src.rgb, a), src.a);
-	float3 mid = blurred_mid.Sample(linearClamp, v_in.uv).rgb;
-	float b = 1.0 - s;
-	float3 c = b < (1.0 / 3.0) ? lerp(src.rgb, mid, saturate(b * 3.0))
-				   : lerp(mid, full, saturate((b - 1.0 / 3.0) * 1.5));
+	float3 c;
+	if (mode > 2.5) { // sharp background
+		c = src.rgb;
+	} else if (depth_on < 0.5) {
+		float3 full = blurred.Sample(linearClamp, v_in.uv).rgb;
+		c = lerp(full, src.rgb, a);
+	} else {
+		float3 full = blurred.Sample(linearClamp, v_in.uv).rgb;
+		float3 mid = blurred_mid.Sample(linearClamp, v_in.uv).rgb;
+		float b = 1.0 - s;
+		c = b < (1.0 / 3.0) ? lerp(src.rgb, mid, saturate(b * 3.0))
+				    : lerp(mid, full, saturate((b - 1.0 / 3.0) * 1.5));
+	}
+	if (film_on > 0.5) { // the room gets the film look; the person stays exactly as the camera sees them
+		float3 person = src.rgb;
+		if (film_subject > 0.0 && a > 0.0) // Film on you: the stock's colour, fade, grain and vignette at this strength
+			person = lerp(src.rgb, FilmRoom(src.rgb, v_in.uv, 0.0), film_subject);
+		if (film_wrap > 0.0) { // light wrap: room light on the person's outline, screen blend (only ever brighter)
+			float4 wr = wrap_tex.SampleLevel(linearClamp, v_in.uv, 0.0);
+			float3 wc = LinToSrgb(wr.rgb / max(wr.a, 0.001)) * film_wb; // room light after the stock's colour
+			float wl = Luma(wc);
+			wc = saturate(saturate(wl + (wc - wl) * film_sat) * film_tint);
+			float k = a * wr.a * film_wrap;
+			person = 1.0 - (1.0 - person) * (1.0 - saturate(k * wc));
+		}
+		c = lerp(c, lerp(FilmRoom(c, v_in.uv, 1.0), person, a), film_mix);
+	}
 	return float4(c, src.a);
 }
 
@@ -200,6 +399,33 @@ technique LensBlur
 	{
 		vertex_shader = VSDefault(v_in);
 		pixel_shader  = PSLensBlur(v_in);
+	}
+}
+
+technique GlowPrefilter
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSGlowPrefilter(v_in);
+	}
+}
+
+technique WrapPrefilter
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSWrapPrefilter(v_in);
+	}
+}
+
+technique GlowBlur
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSGlowBlur(v_in);
 	}
 }
 
