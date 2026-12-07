@@ -147,6 +147,24 @@ static void test_stress(void)
 	fs_free(&fs);
 }
 
+static void test_skip_published(void)
+{
+	/* resuming after an idle stretch: whatever was published before (an old cut-out) must not be taken */
+	struct ap_mask_box mb;
+	uint8_t m[16] = {0}, dst[16];
+	uint32_t w, h;
+	uint64_t seq = 0;
+	mb_init(&mb);
+	mb_publish(&mb, m, 4, 4);
+	mb_publish(&mb, m, 4, 4);
+	mb_skip_published(&mb, &seq);
+	CHECK(seq == 2);
+	CHECK(!mb_try_fetch(&mb, &seq, dst, sizeof(dst), &w, &h));
+	mb_publish(&mb, m, 4, 4);
+	CHECK(mb_try_fetch(&mb, &seq, dst, sizeof(dst), &w, &h));
+	mb_free(&mb);
+}
+
 int main(void)
 {
 	memset(g_px, 7, sizeof(g_px));
@@ -156,5 +174,6 @@ int main(void)
 	RUN(test_mask_aux);
 	RUN(test_try_fetch_never_blocks);
 	RUN(test_stress);
+	RUN(test_skip_published);
 	TEST_MAIN_END("test_mailbox");
 }
