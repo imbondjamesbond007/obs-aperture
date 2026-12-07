@@ -241,6 +241,14 @@ void wk_submit(struct ap_worker *wk, const uint8_t *rgba, uint32_t w, uint32_t h
 		fs_put(&wk->slot, rgba, w, h, stride, ts);
 }
 
+void wk_skip_published(struct ap_worker *wk, uint64_t *mask_seq, uint64_t *depth_seq)
+{
+	if (!wk)
+		return;
+	mb_skip_published(&wk->box, mask_seq);
+	mb_skip_published(&wk->depth_box, depth_seq);
+}
+
 bool wk_fetch_mask(struct ap_worker *wk, uint64_t *seq, uint8_t *dst, uint32_t cap, uint32_t *w, uint32_t *h)
 {
 	return wk && mb_try_fetch(&wk->box, seq, dst, cap, w, h);

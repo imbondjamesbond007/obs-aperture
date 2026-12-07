@@ -147,3 +147,11 @@ bool mb_try_fetch(struct ap_mask_box *mb, uint64_t *seq_inout, uint8_t *dst, uin
 {
 	return mb_try_fetch_aux(mb, seq_inout, dst, cap, w, h, NULL);
 }
+
+void mb_skip_published(struct ap_mask_box *mb, uint64_t *seq_inout)
+{
+	plat_mutex_lock(&mb->lock);
+	if (mb->seq > *seq_inout)
+		*seq_inout = mb->seq;
+	plat_mutex_unlock(&mb->lock);
+}

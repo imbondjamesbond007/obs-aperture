@@ -3,7 +3,7 @@
 #include "worker.h"
 #include <obs-module.h>
 
-#define APERTURE_VERSION "0.1.0"
+#define APERTURE_VERSION "0.3.0"
 
 OBS_DECLARE_MODULE()
 OBS_MODULE_USE_DEFAULT_LOCALE("obs-aperture", "en-US")
