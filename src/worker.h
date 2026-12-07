@@ -18,6 +18,8 @@ struct ap_worker;
 /* ONNX Runtime must already be loaded (eng_runtime_load). Never returns NULL unless out of memory. */
 struct ap_worker *wk_start(const struct ap_worker_cfg *cfg);
 /* Frames must be exactly eng_input_size(wk_active_kind()); others are ignored. Never blocks for long. */
+/* Marks the masks and depth maps published so far as seen (resume after an idle stretch: they are stale). */
+void wk_skip_published(struct ap_worker *wk, uint64_t *mask_seq, uint64_t *depth_seq);
 void wk_submit(struct ap_worker *wk, const uint8_t *rgba, uint32_t w, uint32_t h, uint32_t stride, uint64_t ts);
 /* Never blocks. true if a mask newer than *seq was copied. */
 bool wk_fetch_mask(struct ap_worker *wk, uint64_t *seq, uint8_t *dst, uint32_t cap, uint32_t *w, uint32_t *h);

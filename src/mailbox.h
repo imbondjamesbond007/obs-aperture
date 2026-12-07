@@ -49,5 +49,7 @@ void mb_publish(struct ap_mask_box *mb, const uint8_t *mask, uint32_t w, uint32_
 void mb_publish_aux(struct ap_mask_box *mb, const uint8_t *mask, uint32_t w, uint32_t h, float aux);
 bool mb_try_fetch_aux(struct ap_mask_box *mb, uint64_t *seq_inout, uint8_t *dst, uint32_t cap, uint32_t *w,
 		      uint32_t *h, float *aux);
+/* Marks every mask published so far as seen (*seq_inout = latest seq): only a later one will be fetched. */
+void mb_skip_published(struct ap_mask_box *mb, uint64_t *seq_inout);
 /* Never blocks. true only if a mask newer than *seq_inout was copied into dst (cap bytes). */
 bool mb_try_fetch(struct ap_mask_box *mb, uint64_t *seq_inout, uint8_t *dst, uint32_t cap, uint32_t *w, uint32_t *h);
