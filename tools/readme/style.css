@@ -1,0 +1,21 @@
+/* Shared look for the README art. Rendered to images by render.py (GitHub READMEs can't load CSS). */
+:root {
+  --bg: #09090b;
+  --panel: #111115;
+  --line: rgba(255, 255, 255, 0.08);
+  --text: #f4efe8;
+  --muted: #9b9aa3;
+  --amber: #ffb65c;
+  --grad: linear-gradient(92deg, #ffd27a 0%, #ff8a3d 48%, #e2452f 100%);
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { background: var(--bg); color: var(--text); font-family: 'Inter', sans-serif; -webkit-font-smoothing: antialiased; }
+.frame { position: relative; overflow: hidden; background: var(--bg); }
+.grain { position: absolute; inset: 0; pointer-events: none; opacity: 0.07; mix-blend-mode: screen; }
+.eyebrow { font: 600 13px/1 'Inter'; letter-spacing: 0.22em; text-transform: uppercase; color: var(--amber); }
+.serif { font-family: 'Lora', serif; font-style: italic; font-weight: 400; }
+.grad-text { background: var(--grad); -webkit-background-clip: text; background-clip: text; color: transparent; }
+.chip { display: inline-flex; align-items: center; gap: 8px; height: 34px; padding: 0 14px; border-radius: 999px;
+  border: 1px solid var(--line); background: rgba(255, 255, 255, 0.035); font: 500 14px/1 'Inter'; color: #e9e3da; }
+.chip i { width: 6px; height: 6px; border-radius: 50%; background: var(--amber); display: block; }
+.rule { position: absolute; left: 0; right: 0; bottom: 0; height: 3px; background: var(--grad); opacity: 0.9; }
