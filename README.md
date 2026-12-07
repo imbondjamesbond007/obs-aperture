@@ -144,7 +144,7 @@ outline, and only ever brighter.
 The look fades in and out, and between stocks, over the **Fade time** you choose. Bind **Film look on** and
 **Film look off** in OBS Settings → Hotkeys (under the filter's name) to bring it in on cue.
 
-<p align="center"><img src="docs/screenshot-fade.gif" alt="The film look fading in and out" width="560"></p>
+<p align="center"><img src="docs/screenshot-fade.webp" alt="The film look fading in and out" width="720"></p>
 
 <p align="center"><sub>Film on you, roll-off, light wrap, grain and the fade are rendered from a live OBS frame with the plugin's
 reference code (<code>tests/ref_film.py</code>), which the shader mirrors. Everything else is captured live in OBS.</sub></p>
